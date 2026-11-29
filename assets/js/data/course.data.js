@@ -189,7 +189,7 @@ window.SD.course = {
           summary: 'NIST 800-61r3, triaje, contener sin destruir evidencia, orden de volatilidad, cadena de custodia, artefactos de Linux, nube y Kubernetes, la línea de tiempo y el postmortem, con mapa.' },
         { id: 'm61', num: 'M61', title: 'Seguridad de red y del correo', short: 'Red y correo', mins: 100, href: 'modules/m61-red-correo.html', status: 'ready',
           summary: 'Zeek y Suricata, el DNS como señal, lo que se ve sin descifrar, SPF, DKIM, DMARC y MTA-STS.' },
-        { id: 'cpg', num: 'CP-G', kind: 'checkpoint', title: 'Checkpoint G: el blue team de una startup', short: 'Checkpoint G', mins: 90, href: 'modules/checkpoint-g.html', status: 'soon',
+        { id: 'cpg', num: 'CP-G', kind: 'checkpoint', title: 'Checkpoint G: el blue team de una startup', short: 'Checkpoint G', mins: 90, href: 'modules/checkpoint-g.html', status: 'ready',
           summary: 'Examen de la Parte VII y el programa de seguridad del primer año de una startup: threat model, pipeline, vulnerabilidades, detecciones y respuesta.' }
       ]
     },
