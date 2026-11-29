@@ -14,6 +14,8 @@ def recall_at_k(recomendados: Sequence, relevantes: set, k: int) -> float:
     if not relevantes:
         raise ValueError("sin relevantes, el recall no está definido")
     return len(set(_primeros(recomendados, k)) & relevantes) / len(relevantes)
+
+
 def dcg(ganancias: Sequence[float]) -> float:
     return sum((2**g - 1) / math.log2(i + 2) for i, g in enumerate(ganancias))
 

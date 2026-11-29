@@ -11,6 +11,8 @@ from reco import config
 
 class ChecksumInvalido(Exception):
     """El archivo no es el que se esperaba: está corrupto, incompleto o cambió."""
+
+
 def md5_de(ruta: Path) -> str:
     h = hashlib.md5()
     with ruta.open("rb") as f:
@@ -32,6 +34,8 @@ def md5_publicado() -> str:
     if m is None:
         raise ChecksumInvalido(f"no hay un MD5 en {config.URL_MD5}: {texto!r}")
     return m.group(1)
+
+
 def bajar(destino: Path) -> None:
     publicado = md5_publicado()
     if publicado != config.MD5_ZIP:
@@ -44,6 +48,8 @@ def bajar(destino: Path) -> None:
         shutil.copyfileobj(r, f)
     verificar(parcial)
     parcial.replace(destino)
+
+
 def descargar() -> Path:
     config.CRUDO.mkdir(parents=True, exist_ok=True)
     zip_ = config.CRUDO / "ml-latest-small.zip"

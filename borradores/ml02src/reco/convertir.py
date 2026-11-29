@@ -19,6 +19,8 @@ def leer_peliculas(carpeta: Path) -> pd.DataFrame:
     df = pd.read_csv(carpeta / "movies.csv", dtype={"movieId": "int32"})
     df["generos"] = [[] if g == "(no genres listed)" else g.split("|") for g in df["genres"]]
     return df.rename(columns={"title": "titulo"}).drop(columns="genres")
+
+
 def validar(ratings: pd.DataFrame, peliculas: pd.DataFrame) -> None:
     fuera = ~ratings["rating"].between(0.5, 5.0) | (ratings["rating"] * 2 % 1 != 0)
     if fuera.any():
@@ -36,6 +38,8 @@ def escribir(df: pd.DataFrame, ruta: Path) -> None:
     tmp = ruta.with_suffix(".tmp")
     df.to_parquet(tmp, index=False)
     os.replace(tmp, ruta)
+
+
 def convertir() -> None:
     carpeta = config.CRUDO / config.CARPETA_ZIP
     ratings, peliculas = leer_ratings(carpeta), leer_peliculas(carpeta)

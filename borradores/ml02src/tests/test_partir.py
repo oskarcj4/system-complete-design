@@ -18,6 +18,8 @@ def juguete() -> pd.DataFrame:
 
 def pares(df) -> set:
     return set(zip(df["userId"], df["movieId"]))
+
+
 def test_corte_global():
     train, test, meta = por_corte_global(juguete(), fraccion=0.2)
     assert pares(test) == {(1, 3), (1, 4)}
@@ -30,6 +32,8 @@ def test_por_usuario_deja_el_ultimo_de_cada_uno():
     train, test, _ = por_usuario(juguete(), fraccion=0.2)
     assert pares(test) == {(1, 4), (2, 7), (3, 8)}
     assert fugas(train, test) == 2
+
+
 def test_usuario_nuevo_queda_fuera_de_la_prueba():
     nuevo = pd.DataFrame({"userId": [4], "movieId": [9], "dia": [11], "rating": [5.0],
                           "ts": [pd.Timestamp("2018-01-12")]})

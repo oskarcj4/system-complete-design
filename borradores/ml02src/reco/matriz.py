@@ -17,6 +17,8 @@ def construir(train: pd.DataFrame, umbral: float = config.UMBRAL_POSITIVO):
         shape=(len(usuarios), len(items)),
     )
     return m, usuarios, items
+
+
 def guardar(modo: str, umbral: float = config.UMBRAL_POSITIVO):
     train, _ = partir.cargar(modo)
     m, usuarios, items = construir(train, umbral)

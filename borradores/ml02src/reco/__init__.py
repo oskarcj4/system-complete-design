@@ -1,1 +1,1 @@
-"""La línea base: lo popular, contado de cuatro maneras, medido con intervalos y servido con caché."""
+"""Comprados juntos: filtrado colaborativo ítem a ítem, medido con el laboratorio de ML00 contra la línea base de ML01."""

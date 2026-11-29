@@ -14,6 +14,8 @@ def por_corte_global(df: pd.DataFrame, fraccion: float) -> tuple[pd.DataFrame, p
     nuevos = ~test["userId"].isin(train["userId"])
     meta = {"corte": str(corte), "fuera_por_usuario_nuevo": int(nuevos.sum())}
     return train, test[~nuevos], meta
+
+
 def por_usuario(df: pd.DataFrame, fraccion: float) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     df = df.sort_values(["userId", "ts", "movieId"])
     g = df.groupby("userId")
@@ -34,6 +36,8 @@ MODOS = {"global": por_corte_global, "por-usuario": por_usuario}
 def cargar(modo: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     carpeta = config.PARTICION / modo
     return pd.read_parquet(carpeta / "train.parquet"), pd.read_parquet(carpeta / "test.parquet")
+
+
 def guardar(modo: str, fraccion: float = config.FRACCION_PRUEBA) -> dict:
     df = pd.read_parquet(config.PARQUET / "ratings.parquet")
     train, test, meta = MODOS[modo](df, fraccion)

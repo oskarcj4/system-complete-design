@@ -17,6 +17,8 @@ def test_recall_cuenta_los_relevantes_dentro_de_k():
     assert recall_at_k([5, 1, 9], {1, 2}, 3) == 0.5
     assert recall_at_k([5, 1, 9], {1, 2}, 1) == 0.0
     assert recall_at_k([1, 2], {1, 2}, 10) == 1.0
+
+
 def test_sin_relevantes_no_hay_metrica():
     with pytest.raises(ValueError):
         recall_at_k([1, 2], set(), 2)

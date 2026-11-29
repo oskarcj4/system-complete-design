@@ -13,6 +13,8 @@ def recomendador(catalogo: np.ndarray, semilla: int) -> evaluar.Recomendador:
         return rng.choice(candidatos, size=k, replace=False).tolist()
 
     return recomendar
+
+
 def correr(modo: str, k: int = config.K, semillas: int = 5) -> pd.DataFrame:
     train, test = partir.cargar(modo)
     catalogo = np.sort(train["movieId"].unique())

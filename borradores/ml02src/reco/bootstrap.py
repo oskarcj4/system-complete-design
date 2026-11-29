@@ -14,6 +14,8 @@ def intervalo(valores, n: int = config.BOOTSTRAP_N, nivel: float = 0.95,
     medias = x[idx].mean(axis=1)
     a = (1 - nivel) / 2
     return float(np.quantile(medias, a)), float(np.quantile(medias, 1 - a))
+
+
 def diferencia(a, b, n: int = config.BOOTSTRAP_N, nivel: float = 0.95,
                semilla: int = 0) -> tuple[float, float, float]:
     """La media de a − b, usuario por usuario, con su intervalo. a y b van en el mismo orden de usuarios."""

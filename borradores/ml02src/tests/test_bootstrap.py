@@ -13,6 +13,8 @@ def test_la_misma_semilla_da_el_mismo_intervalo():
     x = np.random.default_rng(7).random(200)
     assert intervalo(x, semilla=1) == intervalo(x, semilla=1)
     assert intervalo(x, semilla=1) != intervalo(x, semilla=2)
+
+
 def test_la_diferencia_pareada():
     a = np.array([0.5, 0.2, 0.9, 0.0])
     assert diferencia(a, a) == (0.0, 0.0, 0.0)

@@ -15,6 +15,8 @@ def relevantes_de(test: pd.DataFrame, umbral: float = config.UMBRAL_POSITIVO) ->
 
 def vistos_de(train: pd.DataFrame) -> dict:
     return {u: set(g.tolist()) for u, g in train.groupby("userId")["movieId"]}
+
+
 def por_usuario(recomendar: Recomendador, train: pd.DataFrame, test: pd.DataFrame,
                 k: int = config.K) -> pd.DataFrame:
     vistos = vistos_de(train)
