@@ -22,6 +22,13 @@
     try { window.dispatchEvent(new CustomEvent('sd:projects')); } catch (e) { /* navegador sin CustomEvent */ }
   }
 
+  /* Otra pestaña (o la copia de Google Drive, en core/drive.js) cambió el estado: releer y avisar. */
+  window.addEventListener('storage', function (e) {
+    if (e.key !== KEY) return;
+    mem = null;
+    try { window.dispatchEvent(new CustomEvent('sd:projects')); } catch (err) { /* navegador sin CustomEvent */ }
+  });
+
   function entry(id) {
     var all = load();
     return all[id] || (all[id] = { repo: '', checks: {}, total: 0, done: false });
@@ -78,6 +85,7 @@
       var p = SD.projectItem(id);
       return (p && p.repo) || this.get(id).repo;
     },
+    reload: function () { mem = null; },
     setRepo: function (id, url) { entry(id).repo = url; save(); },
     setCheck: function (id, key, on, total) {
       var e = entry(id);

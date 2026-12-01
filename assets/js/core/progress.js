@@ -95,6 +95,8 @@
       save();
     },
 
-    reset: function () { state = blank(); save(); }
+    /* resetAt viaja con la copia de Google Drive (core/drive.js): al unir, lo anterior al reinicio
+       se descarta también en los otros equipos. */
+    reset: function () { state = blank(); state.resetAt = Date.now(); save(); }
   };
 })();

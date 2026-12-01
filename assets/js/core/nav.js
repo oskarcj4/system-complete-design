@@ -234,6 +234,18 @@
     sections.forEach(function (s) { io.observe(s); });
   }
 
+  /* ---------- Copia en Google Drive ----------
+     Se carga en todas las páginas desde aquí, para no repetir el <script> en cada una.
+     Es un script clásico: con file:// carga igual y solo explica que Drive no está disponible. */
+
+  function loadDrive() {
+    if (SD.drive || document.querySelector('script[data-drive]')) return;
+    var s = document.createElement('script');
+    s.src = SD.url('assets/js/core/drive.js');
+    s.setAttribute('data-drive', '');
+    document.body.appendChild(s);
+  }
+
   /* ---------- Estado en el bloque de título ---------- */
 
   function renderStatus() {
@@ -258,6 +270,7 @@
     renderStatus();
     mobileNav();
     sideToggle();
+    loadDrive();
 
     window.addEventListener('sd:progress', function () {
       if (routeEl) SD.buildRoute(routeEl, currentId);
