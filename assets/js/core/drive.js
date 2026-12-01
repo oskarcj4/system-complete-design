@@ -27,6 +27,8 @@
 
   var CLIENT_ID = '210697658592-bs6299p5v2213o35ol6i4c7i1h7uh1cq.apps.googleusercontent.com';
   var SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+  // A quién se pide entrar en la lista de usuarios de prueba mientras la app esté en modo Testing.
+  var ACCESS_EMAIL = 'oskarcermeno1@gmail.com';
   var AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
   var REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
   var DRIVE = 'https://www.googleapis.com/drive/v3';
@@ -694,6 +696,13 @@
         if (s.linked) actions.appendChild(button('Olvidar esta cuenta', 'btn--ghost', function () { disconnect(); }));
       }
       note.innerHTML = '';
+      if (!s.connected) {
+        // Mientras la app de Google siga en modo Testing, solo entran las cuentas de la lista.
+        note.appendChild(h('b', null, ['Está en modo de prueba. ']));
+        note.appendChild(document.createTextNode('Solo pueden conectar las cuentas agregadas como usuarias de prueba; si Google te dice que no tienes acceso, pídelo a '));
+        note.appendChild(h('a', { href: 'mailto:' + ACCESS_EMAIL + '?subject=' + encodeURIComponent('Acceso a Google Drive del curso') }, [ACCESS_EMAIL]));
+        note.appendChild(document.createTextNode(' con el correo de tu cuenta de Google. '));
+      }
       note.appendChild(document.createTextNode('El token vive solo en la memoria de la pestaña y no hay servidor de por medio. '));
       note.appendChild(h('a', { href: SD.url('drive.html') }, ['Cómo funciona y dónde es débil']));
       note.appendChild(document.createTextNode('.'));
