@@ -36,6 +36,7 @@
       <div class="hero-actions" data-continue></div>
       <div class="hero-actions">
         <button id="btn-google-login" class="btn btn--ghost" type="button">Conectar Google Drive</button>
+        <p id="gdrive-status" class="dm-msg" role="status" hidden></p>
       </div>
     </div>
   </section>
@@ -45,19 +46,71 @@
     import {
       startGoogleLogin,
       completeGoogleLoginIfCallback,
+      isOAuthCallback,
       getAccessToken,
+      clearAccessToken,
     } from "./assets/js/core/google-drive-auth.js";
+    import { saveProgressToDrive, DriveAuthError } from "./assets/js/core/google-drive-sync.js";
 
     const btn = document.getElementById("btn-google-login");
-    btn?.addEventListener("click", () => {
-      startGoogleLogin();
+    const status = document.getElementById("gdrive-status");
+
+    function showConnected(text) {
+      btn.hidden = true;
+      status.hidden = false;
+      status.textContent = text;
+    }
+
+    function showDisconnected(text) {
+      btn.hidden = false;
+      status.hidden = !text;
+      status.textContent = text || "";
+    }
+
+    btn.addEventListener("click", () => {
+      btn.disabled = true;
+      startGoogleLogin().catch(() => { btn.disabled = false; });
     });
 
+    let syncing = Promise.resolve();
+    function sync() {
+      const token = getAccessToken();
+      if (!token) { showDisconnected("La sesión de Google venció. Conéctate otra vez para seguir guardando."); return syncing; }
+      showConnected("Conectado a Google Drive. Guardando tu progreso…");
+      // En serie: dos subidas a la vez podrían crear dos progreso.json.
+      syncing = syncing.then(() => saveProgressToDrive(token)).then(() => {
+        const hora = new Date().toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
+        showConnected(`Conectado a Google Drive. Progreso guardado a las ${hora}.`);
+      }).catch((err) => {
+        if (err instanceof DriveAuthError) {
+          clearAccessToken();
+          showDisconnected("La sesión de Google venció. Conéctate otra vez para seguir guardando.");
+        } else {
+          showConnected("Conectado a Google Drive, pero no se pudo guardar el progreso. Se reintenta con el próximo cambio.");
+          console.error("Error al guardar en Drive:", err);
+        }
+      });
+      return syncing;
+    }
+
+    // Sin parpadeo: si ya hay sesión o Google acaba de volver, el botón no se muestra.
+    if (isOAuthCallback() || getAccessToken()) showConnected("Conectando con Google Drive…");
+
     try {
-      const token = await completeGoogleLoginIfCallback();
-      console.log("Token obtenido:", token, "Activo en memoria:", getAccessToken());
+      await completeGoogleLoginIfCallback();
     } catch (err) {
       console.error("Error en callback OAuth:", err);
+      showDisconnected("No se pudo conectar con Google Drive. Inténtalo de nuevo.");
+    }
+
+    if (getAccessToken()) {
+      sync();
+      // Restaurar, reiniciar o cualquier otro cambio en esta página vuelve a subir el progreso.
+      let timer = null;
+      window.addEventListener("sd:progress", () => {
+        clearTimeout(timer);
+        timer = setTimeout(sync, 1500);
+      });
     }
   </script>
 
