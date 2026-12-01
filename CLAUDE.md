@@ -38,6 +38,7 @@ Quien lo usa habla español y tiene nivel backend intermedio (REST, SQL, Docker)
 
 ### Técnicas
 - **Todo funciona con `file://`:** solo `<script src>` clásicos. Nada de `type="module"`, `import`, `fetch`, CDN ni fuentes descargadas.
+  - **Única excepción: la copia en Google Drive** (`core/drive.js`, que `nav.js` carga en todas las páginas). Usa `fetch` a las APIs de Google solo en `https` o `http://localhost`; con `file://` carga igual y el panel explica que no está disponible. Flujo implícito en una ventana emergente (Google no canjea un code sin `client_secret` para un cliente Web), vuelta en `oauth-drive.html` (CSP en `<meta>`, sin scripts inline) por `BroadcastChannel('sd-drive')`, token solo en memoria, alcance `drive.appdata` y unión idempotente al sincronizar. Lo explica `drive.html`, con sus debilidades. Si cambia el formato de `sd-course-v1` o `sd-projects-v1`, actualiza `mergeCourse`/`mergeProjects` y su limpieza.
 - **Los datos son archivos `.js`** que se registran con `SD.defineQuiz`, `SD.defineGlossary` y `SD.defineMap`, o con `SD.data.x = …`.
 - **`localStorage` siempre dentro de `try/catch`** (ver `core/progress.js`): en modo privado el curso sigue funcionando con estado en memoria.
 - **Colores solo con tokens** (`var(--label)`, `var(--l-gpu)`…). Nada de hex en JS, SVG ni HTML. La paleta de capas `--l-*` está validada contra daltonismo en claro y en oscuro: no agregues tonos sin revalidarla.
@@ -567,6 +568,7 @@ Salida de `tree /f` en la raíz del proyecto. Para actualizarla, vuelve a correr
 ```text
 ia-system-desing
 │   CLAUDE.md
+│   drive.html
 │   glosario.html
 │   index.html
 │   PLAN.md
@@ -574,6 +576,7 @@ ia-system-desing
 │   PLAN_ML_GUIAS.md
 │   PLAN_ML_SYSTEM_DESIGN.md
 │   PROGRESO.md
+│   oauth-drive.html
 │   proyectos.html
 │   Referencias.md
 │
@@ -594,9 +597,11 @@ ia-system-desing
 │   │
 │   └───js
 │       ├───core
+│       │       drive.js
 │       │       exercise.js
 │       │       glossary.js
 │       │       nav.js
+│       │       oauth-drive.js
 │       │       progress.js
 │       │       quiz.js
 │       │       sd.js
@@ -1049,6 +1054,7 @@ ia-system-desing
 |---|---|
 | `index.html` + `assets/css/home.css` + `assets/js/pages/home.js` | Portada: mapa de la ruta del curso, "continuar donde quedaste", plan por partes y respaldo del progreso |
 | `glosario.html` | Glosario con buscador y filtro por categoría; lo arma `core/glossary.js` |
+| `drive.html`, `oauth-drive.html`, `core/drive.js`, `core/oauth-drive.js` | Copia del progreso en Google Drive sin servidor: la página que explica el flujo y sus debilidades, la página de vuelta de OAuth y la lógica (token en memoria, unión, botón de la barra superior y panel de la portada). En Google Cloud tienen que estar registrados el origen `https://oskarcj4.github.io` y la URI exacta `…/system-complete-design/oauth-drive.html` |
 | `proyectos.html` + `assets/css/projects.css` + `assets/js/pages/projects.js` | "Aplicación de conocimiento": índice de mini-proyectos en Java y Spring Boot y de tutoriales de AI Engineering (`#ia-engineering`), con sus datos en `data/projects.data.js` (`tracks`, `capstones` y `aiTracks`; cada proyecto con `tier`, `status`, `mods` y `repo`, obligatorio para publicarlo) |
 | `proyectos/` + `assets/js/pages/project-guide.js` + `project-state.js` | Una guía por proyecto, generada con `tools/mkguide.py` y editada después a mano. `project-guide.js` arma la ruta de proyectos (las tres series siempre, cada una con su encabezado `p.route-series` y "N de M publicadas", y las guías propuestas como próximamente) y el anterior/siguiente (dentro de cada serie), resalta java, javascript, yaml, xml, bash, nginx, ini, toml y dockerfile (python, sql y json los resalta `sd.js`), le pone ruta y botón de copiar a cada `<pre data-file>`, dibuja las marcas de los recorridos (`# (N)`, `-- (N)`, `// (N)`, `; (N)` y `<!-- (N) -->`) y le pone a cada `.file-card[data-where]` una miniatura de la figura `[data-arch]` con su pieza resaltada; `project-state.js` guarda el enlace al repositorio y las comprobaciones de cada guía |
 | `assets/js/data/projects/` | Las decisiones guiadas de cada guía, con `SD.defineExercise('aNN-…')` o `SD.defineExercise('iaNN-…')` |
