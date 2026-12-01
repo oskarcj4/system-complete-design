@@ -238,9 +238,24 @@
         if (res.status === 401) throw new DriveAuthError('Google ya no acepta el token (venció o lo revocaste).');
         if (!res.ok) {
           return res.text().catch(function () { return ''; }).then(function (txt) {
-            var why = '';
-            try { why = JSON.parse(txt).error.message; } catch (e) { why = txt.slice(0, 160); }
-            throw new Error('Drive respondió ' + res.status + (why ? ': ' + why : '') + '.');
+            var why = '', reason = '';
+            try {
+              var err = JSON.parse(txt).error;
+              why = err.message || '';
+              reason = (err.errors && err.errors[0] && err.errors[0].reason) || err.status || '';
+            } catch (e) { why = txt.slice(0, 160); }
+            // Un 403 de Drive puede ser cuatro cosas muy distintas; el campo reason dice cuál.
+            var known = {
+              storageQuotaExceeded: 'Tu Google Drive está lleno: el almacenamiento de tu cuenta (compartido con Gmail y Fotos) no tiene espacio, y Drive rechaza cualquier subida, aunque el archivo del curso pese unos KB. Libera espacio y vuelve a sincronizar.',
+              insufficientPermissions: 'Google no le dio a esta pestaña el permiso para escribir en la carpeta de la app. Desconecta y vuelve a conectar marcando el permiso de Drive.',
+              ACCESS_TOKEN_SCOPE_INSUFFICIENT: 'Google no le dio a esta pestaña el permiso para escribir en la carpeta de la app. Desconecta y vuelve a conectar marcando el permiso de Drive.',
+              accessNotConfigured: 'La API de Google Drive no está habilitada en el proyecto de Google Cloud de este curso.',
+              SERVICE_DISABLED: 'La API de Google Drive no está habilitada en el proyecto de Google Cloud de este curso.',
+              userRateLimitExceeded: 'Google limitó las peticiones por un momento. Espera un minuto y vuelve a sincronizar.',
+              rateLimitExceeded: 'Google limitó las peticiones por un momento. Espera un minuto y vuelve a sincronizar.'
+            };
+            if (known[reason]) throw new Error(known[reason] + ' (Drive ' + res.status + ', ' + reason + ')');
+            throw new Error('Drive respondió ' + res.status + (reason ? ' (' + reason + ')' : '') + (why ? ': ' + why : '') + '.');
           });
         }
         return res;
