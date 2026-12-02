@@ -720,6 +720,8 @@
       }
       note.appendChild(document.createTextNode('El token vive solo en la memoria de la pestaña y no hay servidor de por medio. '));
       note.appendChild(h('a', { href: SD.url('drive.html') }, ['Cómo funciona y dónde es débil']));
+      note.appendChild(document.createTextNode(' · '));
+      note.appendChild(h('a', { href: SD.url('privacidad.html') }, ['Política de privacidad']));
       note.appendChild(document.createTextNode('.'));
     }
     window.addEventListener('sd:drive', function (e) { render(e.detail); });
