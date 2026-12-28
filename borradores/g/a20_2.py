@@ -30,6 +30,9 @@ def parte2():
           ['Modelo y prompt obligatorios, con tamaño acotado.', 'keep_alive opcional.', 'Por defecto, evitar el caché de prefijo.'],
           [('package', []), ('/**', [('@NotBlank @Pattern', 'El nombre del modelo viaja hasta Ollama: se limita a los caracteres de una etiqueta.'), ('@Min(1)', 'Un tope de salida duro, además del de la configuración.'), ('-1|', 'Las formas de <code>keep_alive</code> que aceptamos: <code>-1</code> (no descargar), o un número con s, m o h.'), ('return sinCache == null', 'Sin decir nada, la medición evita el caché. Se explica en el paso 7.')])])
       + entero('java', J + 'generacion/Medicion.java', 'El resultado de una generación.', 'La respuesta de la API y el banco.', 'Lo que arma el generador.', 'JSON.', 'banco')
+      + dos('a20f22', 'Pedido y Medicion', 'El Pedido lleva cinco campos de entrada; la Medicion, diez de salida.',
+            ['modelo y prompt', 'maxTokens, de 1 a 512', 'keepAlive y sinCache'], ['ttftMs, totalMs, cargaMs', 'tokensPrompt, prefillMs', 'tokensSalida, decodeMs', 'tokensPorSegundo, motivoFin, texto'],
+            'Pedido: lo que entra', 'Medicion: lo que sale', 22, 'Las dos estructuras del experimento. <code>modelo</code> vuelve en la medición para que cada fila se explique sola.')
       + dos('a20f7', 'Dos relojes', 'El reloj de la API mide TTFT y total; el de Ollama, carga, prefill y decode.',
             ['ttftMs: hasta el primer trozo', 'totalMs: hasta que termina', 'Incluye red y esperas'], ['cargaMs: load_duration', 'prefillMs: prompt_eval_duration', 'decodeMs: eval_duration'],
             'Reloj de la API', 'Reloj de Ollama', 7, 'Si el TTFT es mucho mayor que carga más prefill, la diferencia es espera: tu petición hizo fila.')
@@ -98,6 +101,9 @@ def parte2():
     s += step('paso-banco', 'Paso 6. El banco: repetir y resumir', step_map('banco cliente', 'una Corrida', 'percentiles y throughput', 'ya puedes comparar', '<dfn data-term="percentil">percentiles</dfn>', '20 min'),
       '<p>Una medición suelta no dice nada: el sistema operativo, la temperatura del procesador y lo que tengas abierto mueven el número. La versión tradicional repite en serie; <a href="#hilos">la versión con hilos</a> llega después.</p>\n'
       + entero('java', J + 'banco/Corrida.java', 'El pedido de una corrida.', 'El controlador.', 'JSON.', 'Un record.', 'banco cliente')
+      + dos('a20f23', 'Corrida y Resumen', 'La Corrida pide N repeticiones de un prompt; el Resumen cuenta las terminadas y los fallos y da percentiles.',
+            ['modelo y prompt', 'maxTokens', 'repeticiones, de 1 a 50', 'sinCache'], ['pedidas, terminadas, fallos', 'duracionMs', 'ttftP50Ms, ttftP95Ms, totalP95Ms', 'tokensPorSegundoP50 y Total'],
+            'Corrida: lo que entra', 'Resumen: lo que sale', 23, 'Muchas mediciones entran a un solo resumen. Los fallos se cuentan por tipo.')
       + entero('java', J + 'banco/Estadistica.java', 'Percentil por rango más cercano.', 'El resumen.', 'Una lista de números.', 'Un número de la lista.', 'banco')
       + figure(svg('a20f12', 770, 130, 'Percentil por rango más cercano', 'Veinte valores ordenados; el p50 es el de la posición 10 y el p95 el de la posición 19.',
                    ''.join(f'<rect class="{"dg-ok" if i in (10, 19) else "dg-box"}" x="{20 + (i - 1) * 37}" y="30" width="33" height="40" rx="6"/>' + text(36 + (i - 1) * 37, 55, str(i), 'dg-small', 'middle') for i in range(1, 21))

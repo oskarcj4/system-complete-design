@@ -61,9 +61,9 @@ def parte1():
     s += '<h3 id="ae-fases">Las dos fases de una generación</h3>\n'
     s += analogy('Leer un expediente entero antes de contestar, y después dictar la respuesta palabra por palabra. Leer se hace de corrido; dictar no se puede adelantar.')
     s += (f'<p>Un modelo recibe <dfn data-term="token">tokens</dfn> y devuelve tokens. Primero hace el <b>prefill</b>: procesa el prompt entero en una pasada, y puede trabajar muchos tokens a la vez. Después hace el <b>decode</b>: produce un token, lo agrega a la entrada y vuelve a empezar. Son trabajos distintos, con límites distintos (<a href="{M12}#prefill-decode">M12. Prefill y decode</a>). Por eso el banco no da un solo número: da el TTFT, que manda el prefill, y los tokens por segundo, que manda el decode.</p>\n')
-    b, h = tiempo('a20f', [('Prompt corto', [(0, 8, 'prefill', 'service'), (8, 70, 'decode: un token por vuelta', 'gpu')]),
-                           ('Prompt largo', [(0, 36, 'prefill', 'service'), (36, 98, 'decode: un token por vuelta', 'gpu')])],
-                  marcas=[(8, 'TTFT'), (36, 'TTFT')])
+    b, h = tiempo('a20f', [('Prompt corto', [(0, 8, 'prefill', 'service'), (8, 78, 'decode: un token por vuelta', 'gpu')]),
+                           ('Prompt largo', [(0, 24, 'prefill', 'service'), (24, 94, 'decode: un token por vuelta', 'gpu')])],
+                  marcas=[(8, 'TTFT'), (24, 'TTFT')])
     s += fig('a20f2', 'Prefill y decode con prompt corto y largo', 'Con un prompt largo crece el prefill y el TTFT; el decode de la misma cantidad de tokens dura lo mismo.', 770, h, b, 2,
              'Alargar el prompt mueve el primer token. No acelera ni frena, en principio, la escritura.')
     s += '<h3 id="ae-memoria">Qué ocupa memoria</h3>\n'

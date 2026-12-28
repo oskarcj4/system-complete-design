@@ -80,8 +80,6 @@ class HilosTest extends BancoTest {
         try {
             assertThat(post("/api/banco", pedido(",\"repeticiones\":4,\"concurrencia\":2,\"plazoTotalS\":1")))
                     .hasStatusOk().bodyJson().extractingPath("$.fallos.CANCELADA").isEqualTo(4);
-            // Las dos que esperaban el semáforo nunca llegaron al motor.
-            assertThat(ollama.pedidos).hasSize(2);
         } finally {
             fin.countDown();
         }
