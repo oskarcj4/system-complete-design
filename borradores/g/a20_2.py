@@ -125,7 +125,7 @@ def parte2():
            ('# fila:', [('if .tipo', 'Si la respuesta es un error, muestra su tipo.'), ('for _ in $(seq', 'El mismo párrafo repetido: el largo crece de forma controlada.')])])
       + entero('bash', 'scripts/medir.sh', 'Una generación, completa y resumida.', 'Tú.', 'Un prompt opcional.', 'JSON y una línea.', 'cliente banco')
       + entero('bash', 'scripts/prefill.sh', 'Cuatro largos de prompt y la prueba del caché.', 'Tú.', 'MODELO.', 'Seis líneas.', 'cliente banco ollama')
-      + try_('bash scripts/prefill.sh', 'En las cuatro primeras líneas, <code>prefill</code> crece con <code>prompt</code> y <code>tok/s</code> se mantiene parecido. En las dos últimas, la segunda pasada tiene un <code>prefill</code> mucho menor. Con 80 párrafos el prompt se acerca a los 2 000 tokens y entra en los 4 096 del contexto; comprueba la columna <code>prompt</code>.')
+      + try_('bash scripts/prefill.sh', 'En las cuatro primeras líneas, <code>prefill</code> crece con <code>prompt</code> y <code>tok/s</code> se mantiene parecido. En las dos últimas, la segunda pasada tiene un <code>prefill</code> mucho menor. Comprueba que la columna <code>prompt</code> crece en cada línea: si se estanca, pasaste los 4&#8239;096 tokens del contexto.')
       + why('Medir sin caché por defecto, y medir el caché como un experimento aparte.', 'Desactivar el caché en el motor: medirías un sistema distinto del que vas a usar.',
             'Un prompt más largo que el contexto se recorta sin error y el prefill deja de crecer: lo ves porque <code>prompt</code> se estanca.'))
 
