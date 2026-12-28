@@ -15,7 +15,7 @@ class IdempotencyTest extends IntegrationTest {
         var second = pay(NORTE, key, body(1_000, "pm_card_visa"));
 
         assertThat(json(second, "$.id")).isEqualTo(json(first, "$.id"));
-        assertThat(second).headers().containsEntry("Idempotent-Replayed", java.util.List.of("true"));
+        assertThat(second).headers().hasValue("Idempotent-Replayed", "true");
         assertThat(stripe.created.get()).isOne();
         assertThat(count("payments")).isOne();
     }
