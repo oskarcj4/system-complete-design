@@ -3,7 +3,7 @@ from seqdiag import seq
 
 def parte2():
     s = '<h2 id="paso-a-paso">Paso a paso</h2>\n'
-    s += ('<p>Ocho pasos. Los tres primeros dejan una generación medida; del cuarto al sexto, el banco completo; los dos últimos son los experimentos. '
+    s += ('<p>Ocho pasos. El primero mide una generación contra Ollama, sin Java; del segundo al sexto construyes el banco, que compila y se levanta en el sexto; los dos últimos son los experimentos. '
           'Antes de compilar, copia el wrapper de Maven (<code>mvnw</code>, <code>mvnw.cmd</code> y <code>.mvn/</code>) de A00 o genera uno con <code>mvn wrapper:wrapper</code>.</p>\n')
 
     # 1
@@ -117,7 +117,13 @@ def parte2():
           [('package', []), ('@Service', [('for (int i = 0', 'Una después de otra: la concurrencia es 1 y el throughput es casi la velocidad de una petición.'), ('fallos.merge', 'Un fallo también es un dato de la corrida.')])])
       + why('Contar los fallos al lado de los percentiles.', 'Promediar tiempos: una carga en frío entre 19 respuestas rápidas desplaza la media y esconde el caso normal.',
             'Percentiles de las pocas que salieron bien: si 18 de 20 fallan, el p50 puede verse excelente. Lee siempre <code>terminadas</code> primero.')
-      + try_('./mvnw -q -DskipTests package\ndocker compose up -d --build --wait\nbash scripts/medir.sh', 'Primero el JSON de la medición y después una línea con <code>ttft</code>, <code>prefill</code>, <code>decode</code> y <code>tok/s</code>. Los scripts están en el paso 7.'))
+      + '<p>Para llamarlo desde la terminal, dos scripts: las funciones comunes y una generación resumida en una línea.</p>\n'
+      + w('bash', 'scripts/lib.sh', 'Funciones que usan los demás scripts.', 'Los otros cinco scripts.', 'BASE y MODELO.', 'Peticiones y una línea por medición.', 'cliente',
+          ['Armar el JSON con jq.', 'Resumir una medición en una línea.', 'Fabricar un prompt largo.'],
+          [('# Lo comparten', [('set -euo', 'El script se detiene ante el primer error.'), ('jq -n', 'jq arma el JSON y escapa comillas y saltos de línea del prompt.')]),
+           ('# fila:', [('if .tipo', 'Si la respuesta es un error, muestra su tipo.'), ('for _ in $(seq', 'El mismo párrafo repetido: el largo crece de forma controlada.')])])
+      + entero('bash', 'scripts/medir.sh', 'Una generación, completa y resumida.', 'Tú.', 'Un prompt opcional.', 'JSON y una línea.', 'cliente banco')
+      + try_('./mvnw -q -DskipTests package\ndocker compose up -d --build --wait\nbash scripts/medir.sh', 'Primero el JSON de la medición y después una línea con <code>ttft</code>, <code>prefill</code>, <code>decode</code> y <code>tok/s</code>.'))
 
     # 7
     s += step('paso-prefill', 'Paso 7. Prefill contra decode, sin trampa', step_map('cliente banco ollama', 'prompts de largo creciente', 'dos curvas distintas', 'los scripts de medición', '<dfn data-term="prefix-caching">caché de prefijo</dfn>', '30 min'),
@@ -125,11 +131,6 @@ def parte2():
       + dos('a20f13', 'Con y sin identificador único', 'Sin identificador, la segunda petición reusa el prefijo y su prefill es corto; con identificador al principio, lee todo otra vez.',
             ['Mismo comienzo que antes', 'El motor reusa lo que coincide', 'prefill casi nulo en la 2.ª pasada'], ['"Sesión a3f…" es lo primero', 'Nada coincide desde el inicio', 'prefill completo en cada pasada'],
             'sinCache=false', 'sinCache=true', 13, 'El identificador va al principio. Al final no serviría: todo lo anterior seguiría coincidiendo.')
-      + w('bash', 'scripts/lib.sh', 'Funciones que usan los demás scripts.', 'Los otros cinco.', 'BASE y MODELO.', 'Peticiones y una línea por medición.', 'cliente',
-          ['Armar el JSON con jq.', 'Resumir una medición en una línea.', 'Fabricar un prompt largo.'],
-          [('# Lo comparten', [('set -euo', 'El script se detiene ante el primer error.'), ('jq -n', 'jq arma el JSON y escapa comillas y saltos de línea del prompt.')]),
-           ('# fila:', [('if .tipo', 'Si la respuesta es un error, muestra su tipo.'), ('for _ in $(seq', 'El mismo párrafo repetido: el largo crece de forma controlada.')])])
-      + entero('bash', 'scripts/medir.sh', 'Una generación, completa y resumida.', 'Tú.', 'Un prompt opcional.', 'JSON y una línea.', 'cliente banco')
       + entero('bash', 'scripts/prefill.sh', 'Cuatro largos de prompt y la prueba del caché.', 'Tú.', 'MODELO.', 'Seis líneas.', 'cliente banco ollama')
       + try_('bash scripts/prefill.sh', 'En las cuatro primeras líneas, <code>prefill</code> crece con <code>prompt</code> y <code>tok/s</code> se mantiene parecido. En las dos últimas, la segunda pasada tiene un <code>prefill</code> mucho menor. Comprueba que la columna <code>prompt</code> crece en cada línea: si se estanca, pasaste los 4&#8239;096 tokens del contexto.')
       + why('Medir sin caché por defecto, y medir el caché como un experimento aparte.', 'Desactivar el caché en el motor: medirías un sistema distinto del que vas a usar.',

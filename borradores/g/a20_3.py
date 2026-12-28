@@ -65,7 +65,7 @@ def parte3():
                'El deadline protege al que llama y a todos los que esperan detrás.', 'Vuelve con <code>docker compose up -d --wait banco</code>.')
 
     s += '<h2 id="hilos">La versión con hilos</h2>\n'
-    s += ('<p>La versión tradicional manda una generación y espera. Con eso mides la velocidad de <b>una</b> persona. Para medir cuántas aguanta la máquina hacen falta varias en vuelo, y ahí entra la concurrencia: <b>una tarea por generación en hilos virtuales</b>, un <code>Semaphore</code> que decide cuántas van a la vez y un plazo para la corrida entera. La teoría (hilos virtuales, locks, deadlock) está en la guía AH "Hilos en Java".</p>\n')
+    s += ('<p>La versión tradicional manda una generación y espera. Con eso mides la velocidad de <b>una</b> persona. Para medir cuántas aguanta la máquina hacen falta varias en vuelo, y ahí entra la concurrencia: <b>una tarea por generación en hilos virtuales</b>, un <code>Semaphore</code> que decide cuántas van a la vez y un plazo para la corrida entera. La teoría (hilos virtuales, locks, deadlock) corresponde a la guía AH "Hilos en Java", que todavía no está publicada.</p>\n')
     b, h = tiempo('a20f', [('En serie', [(0, 16, '1', 'gpu'), (16, 32, '2', 'gpu'), (32, 48, '3', 'gpu'), (48, 64, '4', 'gpu'), (64, 80, '5', 'gpu'), (80, 96, '6', 'gpu')]),
                            ('Semaphore(3)', [(0, 32, '1', 'service'), (32, 64, '4', 'service')]),
                            ('', [(0, 32, '2', 'service'), (32, 64, '5', 'service')]),
@@ -91,9 +91,9 @@ def parte3():
         ['Fuga de permisos (bloqueo)', 'seis errores con concurrencia 2', '<code>release()</code> en <code>finally</code>'],
         ['Una corrida que no termina', 'un motor mudo y <code>plazoTotalS</code> de 1&#8239;s', '<code>invokeAll</code> con plazo'],
     ])
-    s += figure(flow('a20f21', 'Qué pasa al vencer el plazo de la corrida', 'invokeAll interrumpe las tareas; la que genera cancela la suscripción y cierra la conexión; la que esperaba permiso no llega a pedir.',
-                    [('Vence el plazo', 'invokeAll'), ('interrupt()', 'a cada tarea'), ('Generando', 'cierra la conexión'), ('Esperando', 'no llega a pedir')], 'service'),
-               '<b>Figura A20.21.</b> La interrupción recorre todo el camino hasta el motor.')
+    s += figure(flow('a20f21', 'Qué pasa al vencer el plazo de la corrida', 'invokeAll interrumpe las tareas; la que genera cancela la suscripción y cierra la conexión; la que se cancela mientras esperaba permiso sale sin pedir.',
+                    [('Vence el plazo', 'invokeAll'), ('interrupt()', 'a cada tarea'), ('Generando', 'cierra la conexión'), ('Esperando', 'sale sin pedir')], 'service'),
+               '<b>Figura A20.21.</b> La interrupción recorre todo el camino hasta el motor. Las tareas se cancelan de a una: alguna que esperaba puede tomar un permiso recién devuelto antes de que le toque, empezar a pedir y cortarse enseguida.')
     s += w('java', 'hilos/src/test/java/lab/banco/HilosTest.java', 'Las cinco fallas con JUnit.', 'Maven.', 'Guiones con barreras y contadores.', 'Cinco pruebas.', 'banco',
            ['Cada prueba tiene un timeout: un bloqueo es un rojo, no una espera.', 'Una barrera obliga a que las peticiones coincidan.'],
            [('package', []), ('/** Las fallas', [('new CyclicBarrier(3)', 'El falso no contesta hasta tener tres peticiones a la vez.'), ('accumulateAndGet', 'Guarda el máximo de peticiones simultáneas que vio el servidor.')]),

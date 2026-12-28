@@ -112,7 +112,7 @@ def parte1():
         ['Gatling y su plugin de Maven', '3.17.0 y 4.23.0', 'la carga concurrente'],
         ['<code>eclipse-temurin</code>', '25-jre', 'la imagen de la API'],
     ])
-    s += w('xml', 'pom.xml', 'Declara Spring Boot, el BOM de Spring AI y tres dependencias.', 'Maven.', 'Nada.', 'El jar de la API.', 'banco',
+    s += w('xml', 'pom.xml', 'Declara Spring Boot, el BOM de Spring AI y cuatro dependencias.', 'Maven.', 'Nada.', 'El jar de la API.', 'banco',
            ['Heredar de Spring Boot.', 'Importar las versiones de Spring AI.', 'Pedir web, validación, Ollama y el soporte de pruebas.'],
            [('<?xml', [('<parent>', 'El <i>parent</i> fija las versiones de todo lo de Spring Boot.'), ('<spring-ai.version>', 'La versión de Spring AI se escribe una sola vez.')]),
             ('<dependencyManagement>', [('<dependencyManagement>', 'El BOM (lista de versiones compatibles) de Spring AI: las dependencias de abajo no llevan versión.')]),
@@ -123,7 +123,7 @@ def parte1():
              'Cliente HTTP propio', 'Spring AI', 5, 'Spring AI ahorra el parseo. Lo que no hace (listar y descargar modelos de memoria) son tres llamadas con <code>RestClient</code>.')
 
     s += '<h2 id="infraestructura">La infraestructura</h2>\n'
-    s += ('<p>Primero el motor y la descarga; la API se suma en el paso 2. Las perillas de los experimentos son variables de entorno, así cambias una y vuelves a levantar.</p>\n')
+    s += ('<p>Primero el motor y la descarga; la API la construyes desde el paso 2 y la levantas en el paso 6. Las perillas de los experimentos son variables de entorno, así cambias una y vuelves a levantar.</p>\n')
     s += w('yaml', 'compose.yaml', 'Levanta Ollama, baja cuatro modelos una vez y arranca la API.', '<code>docker compose</code>.', 'Las variables de <code>.env</code>.', 'Tres servicios y un volumen.', 'ollama pull banco disco',
            ['Ollama con sus perillas, su volumen y su tope de memoria.', 'Una tarea que hace <code>pull</code> de cuatro modelos y termina.', 'La API, que espera a los dos.'],
            [('# Tres', [('name: a20', '<code>name</code> fija el nombre del proyecto: los contenedores no dependen de la carpeta.'), ('image: ollama', 'Versión fijada. La imagen pesa varios GB.'), ('OLLAMA_NUM_PARALLEL', 'Cuántas peticiones atiende a la vez cada modelo. El valor por defecto es 1 en CPU.'), ('OLLAMA_MAX_QUEUE', 'Cuántas peticiones esperan un modelo antes de contestar 503.'), ('OLLAMA_MAX_LOADED', 'Un solo modelo en memoria: pedir otro obliga a descargar el anterior.')]),

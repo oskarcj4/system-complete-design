@@ -31,7 +31,7 @@ public class BancoService {
         var pedido = new Pedido(corrida.modelo(), corrida.prompt(), corrida.maxTokens(), null, corrida.sinCache());
         var permisos = new Semaphore(corrida.enVuelo());
         Callable<Medicion> tarea = () -> {
-            // acquire() responde a la interrupción: una tarea cancelada no llega a pedir nada al motor.
+            // acquire() responde a la interrupción: la tarea cancelada mientras espera sale sin pedir nada al motor.
             permisos.acquire();
             try {
                 return generador.generar(pedido);
