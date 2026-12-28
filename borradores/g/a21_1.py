@@ -16,6 +16,10 @@ class Svg:
         self.out = []
 
     def box(self, x, y, w, h, label, sub=None, cls="dg-box", layer=None, part=None, mono=False):
+        if cls == "dg-box--em":
+            cls = "dg-box dg-box--em"
+        if cls == "dg-box--em":
+            cls = "dg-box dg-box--em"
         g = f'<g data-part="{part}">' if part else "<g>"
         style = f' style="--c: var(--l-{layer})"' if layer else ""
         c = "dg-layer" if layer else cls
@@ -166,7 +170,7 @@ def walk(path, lang, where, what, who, inp, out, marks=(), shown=None, base=None
             html_ += '<ol class="code-key">\n' + "".join(f"  <li>{k}</li>\n" for k in keys) + "</ol>\n"
     if full:
         html_ += ('<details class="solution file-full" data-toc="skip">\n'
-                  f'  <summary>Ver {E(shown)} completo, sin marcas, para copiar</summary>\n  <div class="solution-body">\n'
+                  f'  <summary>Ver {E(shown.split('/')[-1])} completo, sin marcas, para copiar</summary>\n  <div class="solution-body">\n'
                   + code(lang, text, shown) + '  </div>\n</details>\n')
     return html_
 
