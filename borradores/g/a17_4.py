@@ -285,7 +285,7 @@ def body(g):
     add(deadlock(g))
     add(g.test('history/ConcurrencyTest'))
     add(lib.code('bash', 'mvn test -Dtest=ConcurrencyTest'))
-    add('<p>Tienen que pasar las cuatro. Para ver que las pruebas detectan algo, quita el '
+    add('<p>Tienen que pasar las cuatro. Para ver que las pruebas detectan algo, cambia el '
         '<code>new TreeMap&lt;&gt;()</code> de <code>latestPerDriver</code> por un <code>new LinkedHashMap&lt;&gt;()</code> '
         '(con su import) y vuelve a correrlas: <code>sortedBatchesNeverDeadlock</code> debería empezar a fallar con un '
         'error de bloqueo, porque las dos tareas ya no piden las filas en el mismo orden. Si en una corrida pasa '

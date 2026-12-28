@@ -208,7 +208,7 @@ def body(g):
                          'curl -s "http://localhost:8080/api/drivers/nearby?lat=4.65&lon=-74.06&radius=1000&limit=5"\n'
                          'curl -s "http://localhost:8080/api/drivers/1/track?limit=3"\n'
                          'curl -s "http://localhost:8080/api/history/stats"'))
-    add('<p>Lo que tiene que aparecer: tres lugares con <code>meters</code> crecientes; la zona '
+    add('<p>Lo que tiene que aparecer: tres lugares con sus <code>meters</code>, del más cercano al más lejano; la zona '
         '<code>Chapinero</code>; hasta cinco repartidores con <code>"source": "redis"</code>; tres posiciones del '
         'repartidor 1, la más nueva primero; y en los contadores, <code>written</code> que crece y '
         '<code>rejected</code> y <code>discarded</code> en cero. Espera 20 segundos después de que termine el script y '
