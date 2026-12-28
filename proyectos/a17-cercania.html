@@ -874,6 +874,972 @@ public record Zone(int id, String name) {
 <div><dt>Qué puede salir mal</dt><dd>Zonas que se superponen o dejan huecos. La consulta devuelve todas las que cubren el punto; decidir cuál gana es una regla del negocio, y conviene escribirla antes de que dos zonas cobren distinto.</dd></div>
 </dl>
 
+<h3 id="paso-redis">Paso 5. Las posiciones de ahora, en Redis GEO</h3>
+<p>Un reporte dura dos segundos: el siguiente lo pisa. Guardarlo como fila de una tabla con índice espacial es actualizar el índice 100 veces por segundo para un dato que casi nadie va a leer antes de que cambie. Redis lo tiene en memoria: <code>GEOADD</code> lo guarda y <code>GEOSEARCH</code> devuelve los que están dentro de un radio, ordenados, con costo O(N+log(M)), donde N son los puntos de la caja que envuelve el radio y M los que caen dentro del círculo <span class="badge badge--doc">Documentado</span>.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 224" role="img" aria-labelledby="fa178t fa178d">
+<title id="fa178t">Los dos conjuntos ordenados de Redis</title>
+<desc id="fa178d">drivers:geo guarda cada repartidor con un score calculado desde su posición. drivers:seen guarda los mismos repartidores con la hora de su último reporte. El repartidor 12 lleva 40 segundos sin reportar.</desc>
+<defs><marker id="fa178a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-group" x="20" y="22" text-anchor="start">drivers:geo</text><rect class="dg-layer" style="--c: var(--l-cache)" x="20" y="34" width="330" height="106" rx="8"/><text class="dg-tiny" x="34" y="56" text-anchor="start">miembro</text><text class="dg-tiny" x="336" y="56" text-anchor="end">score: geohash de 52 bits</text><text class="dg-small dg-mono" x="34" y="80" text-anchor="start">31</text><text class="dg-small dg-mono" x="336" y="80" text-anchor="end">por posición</text><text class="dg-small dg-mono" x="34" y="102" text-anchor="start">7</text><text class="dg-small dg-mono" x="336" y="102" text-anchor="end">por posición</text><text class="dg-small dg-mono" x="34" y="124" text-anchor="start">12</text><text class="dg-small dg-mono" x="336" y="124" text-anchor="end">por posición</text>
+<text class="dg-group" x="420" y="22" text-anchor="start">drivers:seen</text><rect class="dg-layer" style="--c: var(--l-cache)" x="420" y="34" width="330" height="106" rx="8"/><text class="dg-tiny" x="434" y="56" text-anchor="start">miembro</text><text class="dg-tiny" x="736" y="56" text-anchor="end">score: hora en ms</text><text class="dg-small dg-mono" x="434" y="80" text-anchor="start">12</text><text class="dg-small dg-mono" x="736" y="80" text-anchor="end">hace 40 s</text><text class="dg-small dg-mono" x="434" y="102" text-anchor="start">31</text><text class="dg-small dg-mono" x="736" y="102" text-anchor="end">hace 3 s</text><text class="dg-small dg-mono" x="434" y="124" text-anchor="start">7</text><text class="dg-small dg-mono" x="736" y="124" text-anchor="end">hace 1 s</text>
+<text class="dg-small" x="385" y="190" text-anchor="middle">Los mismos miembros en los dos. El orden de cada uno sirve para una pregunta distinta:</text>
+<text class="dg-small" x="385" y="210" text-anchor="middle">¿quién está en esta zona? y ¿quién lleva demasiado callado?</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.8.</b> Un índice geográfico de Redis es un conjunto ordenado: se borra con <code>ZREM</code> y sus miembros no vencen uno por uno.</figcaption>
+</figure>
+<p>Tres cosas de Redis GEO que cambian el diseño <span class="badge badge--doc">Documentado</span>: el orden es longitud y después latitud; las latitudes van de −85.05112878 a 85.05112878; y la distancia supone una Tierra esférica, con errores de hasta 0.5&#8239;% en casos extremos. PostGIS mide sobre el elipsoide, así que los metros de las dos fuentes no van a coincidir en el último decimal.</p>
+<pre data-lang="lua" data-file="src/main/resources/redis/report.lua"><code>-- KEYS: drivers:geo, drivers:seen. ARGV: lon, lat, id, ahora en ms.
+-- Los dos conjuntos cambian juntos: un script corre sin que nadie se meta en medio.
+redis.call('GEOADD', KEYS[1], ARGV[1], ARGV[2], ARGV[3])
+redis.call('ZADD', KEYS[2], ARGV[4], ARGV[3])
+return 1</code></pre>
+<pre data-lang="lua" data-file="src/main/resources/redis/nearby.lua"><code>-- KEYS: drivers:geo, drivers:seen. ARGV: lon, lat, radio en m, límite, hora de corte en ms.
+-- Sin COUNT: los fantasmas se saltan antes de contar, o la respuesta saldría corta.
+local hits = redis.call('GEOSEARCH', KEYS[1], 'FROMLONLAT', ARGV[1], ARGV[2],
+                        'BYRADIUS', ARGV[3], 'm', 'ASC', 'WITHDIST')
+local limit = tonumber(ARGV[4])
+local cutoff = tonumber(ARGV[5])
+local out = {}
+for _, hit in ipairs(hits) do
+  if #out &gt;= limit * 2 then
+    break
+  end
+  local seen = redis.call('ZSCORE', KEYS[2], hit[1])
+  if seen and tonumber(seen) &gt;= cutoff then
+    out[#out + 1] = hit[1]
+    out[#out + 1] = hit[2]
+  end
+end
+return out</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/NearbyDriver.java"><code>package lab.cerca.drivers;
+
+public record NearbyDriver(int driverId, double meters) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/LiveDrivers.java"><code>package lab.cerca.drivers;
+
+import java.time.Clock;
+import java.util.ArrayList;
+import java.util.List;
+
+import lab.cerca.AppProps;
+import lab.cerca.geo.GeoPoint;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.stereotype.Component;
+
+/**
+ * Las posiciones de ahora, en Redis. Dos conjuntos ordenados con los mismos miembros:
+ * drivers:geo (el geohash como score) y drivers:seen (la hora del último reporte).
+ */
+@Component
+public class LiveDrivers {
+
+    static final String GEO = "drivers:geo";
+    static final String SEEN = "drivers:seen";
+    private static final int SWEEP_BATCH = 500;
+
+    private static final RedisScript&lt;Long&gt; REPORT = script("redis/report.lua", Long.class);
+    @SuppressWarnings("rawtypes")
+    private static final RedisScript&lt;List&gt; NEARBY = script("redis/nearby.lua", List.class);
+    private static final RedisScript&lt;Long&gt; SWEEP = script("redis/sweep.lua", Long.class);
+
+    private final StringRedisTemplate redis;
+    private final AppProps.Drivers props;
+    private final Clock clock;
+
+    LiveDrivers(StringRedisTemplate redis, AppProps props, Clock clock) {
+        this.redis = redis;
+        this.props = props.drivers();
+        this.clock = clock;
+    }
+
+    public void report(int driverId, GeoPoint at) {
+        redis.execute(REPORT, List.of(GEO, SEEN),
+                String.valueOf(at.lon()), String.valueOf(at.lat()),
+                String.valueOf(driverId), String.valueOf(clock.millis()));
+    }
+
+    public void remove(int driverId) {
+        redis.opsForZSet().remove(GEO, String.valueOf(driverId));
+        redis.opsForZSet().remove(SEEN, String.valueOf(driverId));
+    }
+
+    @SuppressWarnings("unchecked")
+    public List&lt;NearbyDriver&gt; nearby(GeoPoint at, int radiusMeters, int limit) {
+        List&lt;String&gt; flat = redis.execute(NEARBY, List.of(GEO, SEEN),
+                String.valueOf(at.lon()), String.valueOf(at.lat()),
+                String.valueOf(radiusMeters), String.valueOf(limit), String.valueOf(cutoffMillis()));
+        List&lt;NearbyDriver&gt; out = new ArrayList&lt;&gt;(flat.size() / 2);
+        for (int i = 0; i &lt; flat.size(); i += 2) {
+            out.add(new NearbyDriver(Integer.parseInt(flat.get(i)), Double.parseDouble(flat.get(i + 1))));
+        }
+        return out;
+    }
+
+    /** Saca hasta 500 repartidores callados. Devuelve cuántos sacó. */
+    public long sweep() {
+        if (!props.ghostFilter()) {
+            return 0;
+        }
+        return redis.execute(SWEEP, List.of(GEO, SEEN),
+                String.valueOf(cutoffMillis()), String.valueOf(SWEEP_BATCH));
+    }
+
+    private long cutoffMillis() {
+        return props.ghostFilter() ? clock.millis() - props.ttl().toMillis() : 0;
+    }
+
+    private static &lt;T&gt; RedisScript&lt;T&gt; script(String path, Class&lt;T&gt; type) {
+        DefaultRedisScript&lt;T&gt; s = new DefaultRedisScript&lt;&gt;();
+        s.setLocation(new ClassPathResource(path));
+        s.setResultType(type);
+        return s;
+    }
+}</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Scripts de Lua: cada uno corre entero sin que otro comando se meta en medio, así los dos conjuntos no se contradicen.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Mandar <code>GEOADD</code> y <code>ZADD</code> por separado. Si la app muere entre los dos, queda un repartidor en un conjunto y no en el otro.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un script largo detiene a todo Redis mientras corre. <code>nearby.lua</code> recorre todos los puntos del radio: por eso la API limita el radio a 5&#8239;km. En Redis Cluster, las dos claves tendrían que compartir <em>hash tag</em> para vivir en el mismo slot.</dd></div>
+</dl>
+<h3 id="paso-fantasmas">Paso 6. El repartidor fantasma</h3>
+<p>Un teléfono que se queda sin batería no avisa. Con un <code>SET</code> normal le pondrías un <dfn data-term="ttl">TTL</dfn> y listo, pero un índice geográfico es una sola clave: el vencimiento se le pone a la clave entera, no a cada miembro. Por eso existe el segundo conjunto, con la hora del último reporte.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 168" role="img" aria-labelledby="fa179t fa179d">
+<title id="fa179t">La vida de un repartidor que deja de reportar</title>
+<desc id="fa179d">Reporta en 0, 2 y 4 segundos y después nada. Hasta los 19 segundos sigue apareciendo; desde ahí, quince segundos después del último reporte, se filtra.</desc>
+<defs><marker id="fa179a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<path class="sim-axis" d="M40 100 H740"/>
+<path class="sim-axis" d="M60 94 V106"/>
+<text class="dg-tiny" x="60" y="124" text-anchor="middle">t = 0 s</text>
+<path class="sim-axis" d="M200 94 V106"/>
+<text class="dg-tiny" x="200" y="124" text-anchor="middle">2 s</text>
+<path class="sim-axis" d="M340 94 V106"/>
+<text class="dg-tiny" x="340" y="124" text-anchor="middle">4 s</text>
+<path class="sim-axis" d="M640 94 V106"/>
+<text class="dg-tiny" x="640" y="124" text-anchor="middle">19 s</text>
+<circle class="dg-arrow" cx="60" cy="100" r="6"/>
+<text class="dg-tiny" x="60" y="80" text-anchor="middle">reporta</text>
+<circle class="dg-arrow" cx="200" cy="100" r="6"/>
+<text class="dg-tiny" x="200" y="80" text-anchor="middle">reporta</text>
+<circle class="dg-arrow" cx="340" cy="100" r="6"/>
+<text class="dg-tiny" x="340" y="80" text-anchor="middle">reporta</text>
+<rect class="dg-warnbox" x="380" y="30" width="250" height="44" rx="6"/>
+<text class="dg-small" x="505" y="57" text-anchor="middle">sin señal: fantasma durante 15 s</text>
+<rect class="dg-layer" style="--c: var(--l-service)" x="640" y="30" width="110" height="44" rx="6"/>
+<text class="dg-small" x="695" y="57" text-anchor="middle">filtrado</text>
+<text class="dg-small" x="40" y="152" text-anchor="start">El filtro de nearby.lua lo esconde en cuanto pasa el TTL. El barrido, cada 5 s, lo borra de los dos conjuntos.</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.9.</b> El TTL es una decisión de producto: cuánto tiempo prefieres mostrar a alguien que quizá ya no está.</figcaption>
+</figure>
+<p>Hay dos mecanismos y hacen cosas distintas. El <strong>filtro</strong> de <code>nearby.lua</code> hace correcta la respuesta: un fantasma no aparece aunque siga guardado. El <strong>barrido</strong> solo evita que los conjuntos crezcan para siempre. Si el barrido se atrasa o no corre, ninguna respuesta cambia.</p>
+<pre data-lang="lua" data-file="src/main/resources/redis/sweep.lua"><code>-- KEYS: drivers:geo, drivers:seen. ARGV: hora de corte en ms, máximo por pasada.
+-- Buscar y borrar en el mismo script: un reporte no puede colarse entre las dos cosas.
+local old = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', '(' .. ARGV[1], 'LIMIT', 0, ARGV[2])
+if #old &gt; 0 then
+  redis.call('ZREM', KEYS[1], unpack(old))
+  redis.call('ZREM', KEYS[2], unpack(old))
+end
+return #old</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/GhostSweeper.java"><code>package lab.cerca.drivers;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+/** La limpieza. La respuesta correcta no depende de él: nearby.lua ya filtra. */
+@Component
+class GhostSweeper {
+
+    private static final Logger log = LoggerFactory.getLogger(GhostSweeper.class);
+
+    private final LiveDrivers live;
+
+    GhostSweeper(LiveDrivers live) {
+        this.live = live;
+    }
+
+    @Scheduled(fixedDelayString = "${app.drivers.sweep-every}")
+    void sweep() {
+        try {
+            long removed = live.sweep();
+            if (removed &gt; 0) {
+                log.info("barridos {} repartidores sin señal", removed);
+            }
+        } catch (DataAccessException e) {
+            log.warn("sin barrido: Redis no contesta ({})", e.getMessage());
+        }
+    }
+}</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Filtrar al leer y barrer en segundo plano.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Una clave por repartidor con TTL, más las notificaciones de expiración de Redis para sacarlo del índice. Las notificaciones son Pub/Sub: si nadie escucha en ese momento, se pierden.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un <code>COUNT 10</code> en <code>GEOSEARCH</code> antes de filtrar devolvería los 10 más cercanos, incluidos los fantasmas, y la respuesta saldría corta. Por eso el script filtra primero y cuenta después.</dd></div>
+</dl>
+<h3 id="paso-lotes">Paso 7. El recorrido, en lotes</h3>
+<p>El historial sí tiene que sobrevivir: sirve para reclamos, para facturar kilómetros y para reconstruir qué pasó. No necesita estar en disco en el mismo milisegundo. Es un <dfn data-term="write-behind">write-behind</dfn> (<a href="../modules/m04-cache.html#patrones">patrones, en M04</a>): se acepta en memoria y se escribe después, junto con otras.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 192" role="img" aria-labelledby="fa1710t fa1710d">
+<title id="fa1710t">El escritor por lotes</title>
+<desc id="fa1710d">Cada PUT deja la posición en una cola acotada. Un hilo junta hasta 500 posiciones o las que haya después de un segundo y las escribe en una transacción. Si la cola está llena se rechaza, y si la transacción falla se reintenta.</desc>
+<defs><marker id="fa1710a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" x="20" y="40" width="110" height="52" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="75" y="62" text-anchor="middle">PUT</text><text class="dg-tiny dg-mono" x="75" y="78" text-anchor="middle">offer()</text>
+<text class="dg-group" x="285" y="26" text-anchor="middle">ArrayBlockingQueue, capacidad 10 000</text>
+<rect class="dg-frame" x="170" y="40" width="230" height="52" rx="6"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="180" y="50" width="24" height="32" rx="3"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="210" y="50" width="24" height="32" rx="3"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="240" y="50" width="24" height="32" rx="3"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="270" y="50" width="24" height="32" rx="3"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="300" y="50" width="24" height="32" rx="3"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="330" y="50" width="24" height="32" rx="3"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="360" y="50" width="24" height="32" rx="3"/>
+<rect class="dg-layer" x="440" y="40" width="130" height="52" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="505" y="62" text-anchor="middle">un hilo</text><text class="dg-tiny dg-mono" x="505" y="78" text-anchor="middle">500 o 1 s</text>
+<rect class="dg-layer" x="620" y="40" width="130" height="52" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="685" y="62" text-anchor="middle">PostgreSQL</text><text class="dg-tiny dg-mono" x="685" y="78" text-anchor="middle">un commit</text>
+<path class="dg-edge" d="M132 66 H166" marker-end="url(#fa1710a)"/>
+<path class="dg-edge" d="M402 66 H436" marker-end="url(#fa1710a)"/>
+<path class="dg-edge" d="M572 66 H616" marker-end="url(#fa1710a)"/>
+<path class="dg-feedback" d="M75 94 V126 H285 V100" marker-end="url(#fa1710a)"/>
+<text class="dg-tiny" x="180" y="144" text-anchor="middle">cola llena: offer devuelve false</text>
+<path class="dg-feedback" d="M685 94 V126 H505 V100" marker-end="url(#fa1710a)"/>
+<text class="dg-tiny" x="595" y="144" text-anchor="middle">falla: reintenta el mismo lote</text>
+<text class="dg-small" x="385" y="176" text-anchor="middle">Lo que está en la cola o en el lote solo existe en la memoria del proceso.</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.10.</b> La cola acotada es el <dfn data-term="backpressure">backpressure</dfn>: con la base caída, la memoria no crece sin límite.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/history/Position.java"><code>package lab.cerca.history;
+
+import java.time.Instant;
+
+import lab.cerca.geo.GeoPoint;
+
+/** Una posición ya aceptada. La hora la pone el servidor al recibirla. */
+public record Position(int driverId, GeoPoint at, Instant recordedAt) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/history/PositionWriter.java"><code>package lab.cerca.history;
+
+/** El buffer entre el PUT y PostgreSQL. */
+public interface PositionWriter {
+
+    /** false si el buffer está lleno: la posición no se guarda en el historial. */
+    boolean offer(Position position);
+
+    /** Escribe ya todo lo que hay en el buffer, en el hilo que llama. */
+    void flushNow();
+
+    Stats stats();
+
+    record Stats(long accepted, long written, long rejected, long discarded, long failedBatches, int pending) {
+
+        Stats plus(Stats o) {
+            return new Stats(accepted + o.accepted, written + o.written, rejected + o.rejected,
+                    discarded + o.discarded, failedBatches + o.failedBatches, pending + o.pending);
+        }
+    }
+}</code></pre>
+<p><code>PositionStore</code> es la única clase que escribe posiciones. Las dos sentencias son <a href="../modules/m05-bases-de-datos.html#tx-ciclo">una sola transacción</a>, y las dos se pueden repetir: el historial ignora una fila que ya está y <code>driver_last</code> solo avanza en el tiempo. Eso es lo que hace segura la <dfn data-term="idempotencia">repetición</dfn> de un lote del que no sabes si tuvo commit.</p>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/history/PositionStore.java"><code>package lab.cerca.history;
+
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@Repository
+public class PositionStore {
+
+    private static final String INSERT_HISTORY = """
+            INSERT INTO driver_history (driver_id, recorded_at, pos)
+            VALUES (?, ?, ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography)
+            ON CONFLICT (driver_id, recorded_at) DO NOTHING
+            """;
+
+    // El WHERE protege del desorden: una posición vieja nunca pisa a una más nueva.
+    private static final String UPSERT_LAST = """
+            INSERT INTO driver_last (driver_id, recorded_at, pos)
+            VALUES (?, ?, ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography)
+            ON CONFLICT (driver_id) DO UPDATE
+               SET recorded_at = EXCLUDED.recorded_at, pos = EXCLUDED.pos
+             WHERE driver_last.recorded_at &lt; EXCLUDED.recorded_at
+            """;
+
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate tx;
+
+    PositionStore(JdbcTemplate jdbc, TransactionTemplate tx) {
+        this.jdbc = jdbc;
+        this.tx = tx;
+    }
+
+    /** Todo el lote o nada. */
+    public void write(List&lt;Position&gt; batch) {
+        tx.executeWithoutResult(status -&gt; {
+            jdbc.batchUpdate(INSERT_HISTORY, batch.stream().map(PositionStore::row).toList());
+            jdbc.batchUpdate(UPSERT_LAST, latestPerDriver(batch).stream().map(PositionStore::row).toList());
+        });
+    }
+
+    /**
+     * La más nueva de cada repartidor, ordenada por id. El orden importa: dos transacciones que
+     * bloquean las mismas filas en el mismo orden se esperan, pero nunca se traban.
+     */
+    static List&lt;Position&gt; latestPerDriver(List&lt;Position&gt; batch) {
+        Map&lt;Integer, Position&gt; latest = new TreeMap&lt;&gt;();
+        for (Position p : batch) {
+            latest.merge(p.driverId(), p, (a, b) -&gt; a.recordedAt().isBefore(b.recordedAt()) ? b : a);
+        }
+        return List.copyOf(latest.values());
+    }
+
+    private static Object[] row(Position p) {
+        return new Object[] {
+                p.driverId(), p.recordedAt().atOffset(ZoneOffset.UTC), p.at().lon(), p.at().lat()};
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/history/BatchWriter.java"><code>package lab.cerca.history;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.SmartLifecycle;
+import org.springframework.dao.DataIntegrityViolationException;
+
+/** Junta posiciones y las escribe de a lotes, con un solo hilo. */
+public class BatchWriter implements PositionWriter, SmartLifecycle {
+
+    private static final Logger log = LoggerFactory.getLogger(BatchWriter.class);
+    private static final int ATTEMPTS_WHEN_STOPPING = 3;
+
+    private final PositionStore store;
+    private final BlockingQueue&lt;Position&gt; queue;
+    private final int batchSize;
+    private final Duration flushEvery;
+    private final boolean background;
+    private final ThreadFactory threads;
+
+    private final AtomicLong accepted = new AtomicLong();
+    private final AtomicLong written = new AtomicLong();
+    private final AtomicLong rejected = new AtomicLong();
+    private final AtomicLong discarded = new AtomicLong();
+    private final AtomicLong failedBatches = new AtomicLong();
+    private final AtomicInteger inFlight = new AtomicInteger();
+
+    private volatile boolean running;
+    private Thread thread;
+
+    BatchWriter(PositionStore store, int capacity, int batchSize, Duration flushEvery,
+                boolean background, ThreadFactory threads) {
+        this.store = store;
+        this.queue = new ArrayBlockingQueue&lt;&gt;(capacity);
+        this.batchSize = batchSize;
+        this.flushEvery = flushEvery;
+        this.background = background;
+        this.threads = threads;
+    }
+
+    @Override
+    public boolean offer(Position position) {
+        // offer, no put: con la base caída, el PUT no se puede quedar esperando lugar.
+        if (queue.offer(position)) {
+            accepted.incrementAndGet();
+            return true;
+        }
+        rejected.incrementAndGet();
+        return false;
+    }
+
+    @Override
+    public void flushNow() {
+        List&lt;Position&gt; batch = new ArrayList&lt;&gt;(batchSize);
+        while (queue.drainTo(batch, batchSize) &gt; 0) {
+            writeWithRetry(batch);
+            batch.clear();
+        }
+    }
+
+    @Override
+    public Stats stats() {
+        return new Stats(accepted.get(), written.get(), rejected.get(), discarded.get(),
+                failedBatches.get(), queue.size() + inFlight.get());
+    }
+
+    @Override
+    public void start() {
+        running = true;
+        if (background) {
+            thread = threads.newThread(this::loop);
+            thread.start();
+        }
+    }
+
+    @Override
+    public void stop() {
+        running = false;
+        if (thread != null) {
+            try {
+                // Sin interrupt: cortar un commit a la mitad deja la duda de si se hizo.
+                thread.join(Duration.ofSeconds(20));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+
+    /** Fase baja: se detiene después del servidor web, cuando ya no entran posiciones. */
+    @Override
+    public int getPhase() {
+        return 0;
+    }
+
+    private void loop() {
+        try {
+            while (running) {
+                List&lt;Position&gt; batch = nextBatch();
+                if (!batch.isEmpty()) {
+                    writeWithRetry(batch);
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        flushNow();
+    }
+
+    /** Espera la primera y junta hasta batchSize o hasta que pase flushEvery. */
+    private List&lt;Position&gt; nextBatch() throws InterruptedException {
+        List&lt;Position&gt; batch = new ArrayList&lt;&gt;(batchSize);
+        long deadline = System.nanoTime() + flushEvery.toNanos();
+        while (batch.size() &lt; batchSize &amp;&amp; running) {
+            long left = deadline - System.nanoTime();
+            if (left &lt;= 0) {
+                break;
+            }
+            // De a 100 ms como mucho, para que stop() no espere un flushEvery entero.
+            Position p = queue.poll(Math.min(left, TimeUnit.MILLISECONDS.toNanos(100)), TimeUnit.NANOSECONDS);
+            if (p != null) {
+                batch.add(p);
+                queue.drainTo(batch, batchSize - batch.size());
+            }
+        }
+        return batch;
+    }
+
+    private void writeWithRetry(List&lt;Position&gt; batch) {
+        inFlight.set(batch.size());
+        long backoff = 100;
+        int attempt = 0;
+        try {
+            while (true) {
+                try {
+                    store.write(batch);
+                    written.addAndGet(batch.size());
+                    return;
+                } catch (DataIntegrityViolationException e) {
+                    // Una fila mala tumba el lote entero y lo haría para siempre.
+                    writeOneByOne(batch);
+                    return;
+                } catch (RuntimeException e) {
+                    failedBatches.incrementAndGet();
+                    log.warn("lote de {} sin escribir: {}", batch.size(), e.getMessage());
+                    if (!running &amp;&amp; ++attempt &gt;= ATTEMPTS_WHEN_STOPPING) {
+                        discarded.addAndGet(batch.size());
+                        log.error("se pierden {} posiciones: la base no contesta al apagar", batch.size());
+                        return;
+                    }
+                    pause(backoff);
+                    backoff = Math.min(backoff * 2, 5_000);
+                }
+            }
+        } finally {
+            inFlight.set(0);
+        }
+    }
+
+    private void writeOneByOne(List&lt;Position&gt; batch) {
+        for (Position p : batch) {
+            try {
+                store.write(List.of(p));
+                written.incrementAndGet();
+            } catch (DataIntegrityViolationException e) {
+                discarded.incrementAndGet();
+                log.warn("posición descartada, repartidor {}: {}", p.driverId(), e.getMostSpecificCause().getMessage());
+            } catch (RuntimeException e) {
+                failedBatches.incrementAndGet();
+                discarded.incrementAndGet();
+                log.warn("posición perdida al escribir de a una: {}", e.getMessage());
+            }
+        }
+    }
+
+    private static void pause(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}</code></pre>
+<p>Fíjate en qué atrapa <code>writeWithRetry</code>: <code>RuntimeException</code>, no solo <code>DataAccessException</code>. Con la base caída, lo que falla es abrir la transacción, y esa excepción de Spring es una <code>TransactionException</code>, de otra familia. Y la violación de integridad se trata aparte: reintentar una fila que la base rechaza es reintentarla para siempre, con todo el lote detrás.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="fa1711t fa1711d">
+<title id="fa1711t">El orden del apagado</title>
+<desc id="fa1711d">Al recibir SIGTERM primero termina el servidor web, después el escritor vacía su cola y al final se cierran el pool de conexiones y la JVM.</desc>
+<defs><marker id="fa1711a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">SIGTERM</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">compose stop</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#fa1711a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">servidor web</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">termina las requests</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#fa1711a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">escritor</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">vacía la cola</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#fa1711a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">pool y JVM</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">se cierran</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.11.</b> El orden sale de la fase de <code>SmartLifecycle</code>. Con <code>kill -9</code> no corre ninguno de estos pasos.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/history/HistoryConfig.java"><code>package lab.cerca.history;
+
+import lab.cerca.AppProps;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration(proxyBeanMethods = false)
+class HistoryConfig {
+
+    @Bean
+    @ConditionalOnProperty(name = "app.history.writer", havingValue = "single", matchIfMissing = true)
+    BatchWriter batchWriter(PositionStore store, AppProps props) {
+        AppProps.History h = props.history();
+        return new BatchWriter(store, h.capacity(), h.batchSize(), h.flushEvery(), h.background(),
+                Thread.ofPlatform().name("history-writer").factory());
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "app.history.writer", havingValue = "parallel")
+    ParallelBatchWriter parallelBatchWriter(PositionStore store, AppProps props) {
+        return new ParallelBatchWriter(store, props.history());
+    }
+}</code></pre>
+<p><code>HistoryConfig</code> nombra también a <code>ParallelBatchWriter</code>, la variante con hilos. Cópialo ahora para que compile; se explica en <a href="#hilos">La versión con hilos</a>.</p>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/history/ParallelBatchWriter.java"><code>package lab.cerca.history;
+
+import java.util.List;
+import java.util.stream.IntStream;
+
+import lab.cerca.AppProps;
+import org.springframework.context.SmartLifecycle;
+
+/**
+ * La versión con hilos: una partición por hilo virtual, cada una con su cola.
+ * Un repartidor cae siempre en la misma, así que sus posiciones se escriben en orden
+ * y dos hilos nunca bloquean la misma fila de driver_last.
+ */
+public class ParallelBatchWriter implements PositionWriter, SmartLifecycle {
+
+    private final List&lt;BatchWriter&gt; partitions;
+
+    ParallelBatchWriter(PositionStore store, AppProps.History h) {
+        int n = h.threads();
+        this.partitions = IntStream.range(0, n)
+                .mapToObj(i -&gt; new BatchWriter(store, h.capacity() / n, h.batchSize(), h.flushEvery(),
+                        h.background(), Thread.ofVirtual().name("history-writer-" + i).factory()))
+                .toList();
+    }
+
+    @Override
+    public boolean offer(Position position) {
+        return partitions.get(Math.floorMod(position.driverId(), partitions.size())).offer(position);
+    }
+
+    @Override
+    public void flushNow() {
+        partitions.forEach(BatchWriter::flushNow);
+    }
+
+    @Override
+    public Stats stats() {
+        return partitions.stream().map(BatchWriter::stats).reduce(Stats::plus).orElseThrow();
+    }
+
+    @Override
+    public void start() {
+        partitions.forEach(BatchWriter::start);
+    }
+
+    @Override
+    public void stop() {
+        // En paralelo: el apagado tarda lo que la partición más lenta, no la suma de todas.
+        List&lt;Thread&gt; stoppers = partitions.stream()
+                .map(p -&gt; Thread.ofVirtual().start(p::stop))
+                .toList();
+        for (Thread t : stoppers) {
+            try {
+                t.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    @Override
+    public boolean isRunning() {
+        return partitions.stream().anyMatch(BatchWriter::isRunning);
+    }
+
+    @Override
+    public int getPhase() {
+        return 0;
+    }
+}</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Una cola en memoria, acotada, y un solo escritor. Se pierde lo que haya en la memoria si el proceso muere de golpe: como mucho, lo de alrededor de un segundo.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Escribir cada posición en la request, o una cola durable (un stream de Redis o Kafka) entre la API y la base. La primera cuesta una transacción por reporte; la segunda, otra pieza que operar.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Con la base caída durante mucho rato, la cola se llena: a 100 posiciones por segundo, 10&#8239;000 lugares alcanzan para 100 segundos. Después, <code>history</code> empieza a volver en <code>false</code>.</dd></div>
+</dl>
+<h3 id="paso-api">Paso 8. La API, el respaldo y los errores</h3>
+<p><code>DriverService</code> decide qué pasa cuando Redis no contesta. El comando espera 500&#8239;ms como mucho (<a href="../modules/m04-cache.html#caida">cuando la caché cae, en M04</a>), y la respuesta sale de <code>driver_last</code>.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 204" role="img" aria-labelledby="fa1712t fa1712d">
+<title id="fa1712t">La degradación sin Redis</title>
+<desc id="fa1712d">Si Redis contesta, los cercanos salen de ahí. Si el comando tarda más de 500 milisegundos o falla, salen de la tabla driver_last de PostgreSQL y la respuesta lo dice.</desc>
+<defs><marker id="fa1712a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" x="20" y="70" width="160" height="56" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="100" y="103" text-anchor="middle">GET nearby</text>
+<rect class="dg-layer" x="280" y="20" width="200" height="56" rx="8" style="--c: var(--l-cache)"/><text class="dg-label" x="380" y="44" text-anchor="middle">Redis contesta</text><text class="dg-tiny dg-mono" x="380" y="60" text-anchor="middle">source: redis</text>
+<rect class="dg-layer" x="280" y="130" width="200" height="56" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="380" y="154" text-anchor="middle">timeout de 500 ms</text><text class="dg-tiny dg-mono" x="380" y="170" text-anchor="middle">source: postgres</text>
+<path class="dg-edge" d="M182 88 H230 V48 H276" marker-end="url(#fa1712a)"/>
+<path class="dg-edge" stroke-dasharray="6 4" d="M182 108 H230 V158 H276" marker-end="url(#fa1712a)"/>
+<text class="dg-small" x="500" y="44" text-anchor="start">posición de hace instantes</text>
+<text class="dg-small" x="500" y="62" text-anchor="start">orden por la esfera de Redis</text>
+<text class="dg-small" x="500" y="154" text-anchor="start">posición del último lote,</text>
+<text class="dg-small" x="500" y="172" text-anchor="start">hasta 1 s más vieja</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.12.</b> <dfn data-term="graceful-degradation">Degradación elegante</dfn>: una respuesta algo más vieja, marcada como tal, en lugar de un error.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/DriverRepository.java"><code>package lab.cerca.drivers;
+
+import java.time.Clock;
+import java.time.ZoneOffset;
+import java.util.List;
+
+import lab.cerca.AppProps;
+import lab.cerca.geo.GeoPoint;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class DriverRepository {
+
+    private static final String POINT = "ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography";
+
+    // El respaldo: la última posición guardada. Puede ir un lote atrasada.
+    private static final String NEARBY = """
+            SELECT driver_id AS "driverId", ST_Distance(pos, %1$s) AS meters
+            FROM driver_last
+            WHERE ST_DWithin(pos, %1$s, :radius) AND recorded_at &gt;= :cutoff
+            ORDER BY pos &lt;-&gt; %1$s
+            LIMIT :limit
+            """.formatted(POINT);
+
+    private static final String TRACK = """
+            SELECT ST_Y(pos::geometry) AS lat, ST_X(pos::geometry) AS lon, recorded_at AS "recordedAt"
+            FROM driver_history
+            WHERE driver_id = :id
+            ORDER BY recorded_at DESC
+            LIMIT :limit
+            """;
+
+    private final JdbcClient jdbc;
+    private final AppProps.Drivers props;
+    private final Clock clock;
+
+    DriverRepository(JdbcClient jdbc, AppProps props, Clock clock) {
+        this.jdbc = jdbc;
+        this.props = props.drivers();
+        this.clock = clock;
+    }
+
+    public List&lt;NearbyDriver&gt; nearby(GeoPoint at, int radiusMeters, int limit) {
+        var cutoff = clock.instant().minus(props.ttl()).atOffset(ZoneOffset.UTC);
+        return jdbc.sql(NEARBY)
+                .param("lon", at.lon()).param("lat", at.lat())
+                .param("radius", radiusMeters).param("limit", limit).param("cutoff", cutoff)
+                .query(NearbyDriver.class).list();
+    }
+
+    public List&lt;TrackPoint&gt; track(int driverId, int limit) {
+        return jdbc.sql(TRACK)
+                .param("id", driverId).param("limit", limit)
+                .query(TrackPoint.class).list();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/Nearby.java"><code>package lab.cerca.drivers;
+
+import java.util.List;
+
+/** source dice de dónde salió la respuesta: "redis", o "postgres" cuando Redis no contestó. */
+public record Nearby(String source, List&lt;NearbyDriver&gt; drivers) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/TrackPoint.java"><code>package lab.cerca.drivers;
+
+import java.time.OffsetDateTime;
+
+public record TrackPoint(double lat, double lon, OffsetDateTime recordedAt) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/Accepted.java"><code>package lab.cerca.drivers;
+
+/** live: quedó en Redis. history: entró al buffer que escribe en PostgreSQL. */
+public record Accepted(int driverId, boolean live, boolean history) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/DriverService.java"><code>package lab.cerca.drivers;
+
+import java.time.Clock;
+import java.time.temporal.ChronoUnit;
+
+import lab.cerca.geo.GeoPoint;
+import lab.cerca.history.Position;
+import lab.cerca.history.PositionWriter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.stereotype.Service;
+
+@Service
+public class DriverService {
+
+    private static final Logger log = LoggerFactory.getLogger(DriverService.class);
+
+    private final LiveDrivers live;
+    private final DriverRepository repository;
+    private final PositionWriter history;
+    private final Clock clock;
+
+    DriverService(LiveDrivers live, DriverRepository repository, PositionWriter history, Clock clock) {
+        this.live = live;
+        this.repository = repository;
+        this.history = history;
+        this.clock = clock;
+    }
+
+    public Accepted report(int driverId, GeoPoint at) {
+        boolean inRedis = true;
+        try {
+            live.report(driverId, at);
+        } catch (DataAccessException e) {
+            inRedis = false;
+            log.warn("posición sin Redis: {}", e.getMessage());
+        }
+        // PostgreSQL guarda microsegundos: se recorta aquí para que un reintento sea la misma fila.
+        var now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        boolean inHistory = history.offer(new Position(driverId, at, now));
+        return new Accepted(driverId, inRedis, inHistory);
+    }
+
+    public Nearby nearby(GeoPoint at, int radiusMeters, int limit) {
+        try {
+            return new Nearby("redis", live.nearby(at, radiusMeters, limit));
+        } catch (DataAccessException e) {
+            log.warn("cercanos desde PostgreSQL: {}", e.getMessage());
+            return new Nearby("postgres", repository.nearby(at, radiusMeters, limit));
+        }
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/DriverController.java"><code>package lab.cerca.drivers;
+
+import java.util.List;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import lab.cerca.geo.GeoPoint;
+import lab.cerca.geo.ServiceArea;
+import lab.cerca.history.PositionWriter;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class DriverController {
+
+    private final DriverService drivers;
+    private final LiveDrivers live;
+    private final DriverRepository repository;
+    private final PositionWriter history;
+    private final ServiceArea area;
+
+    DriverController(DriverService drivers, LiveDrivers live, DriverRepository repository,
+                     PositionWriter history, ServiceArea area) {
+        this.drivers = drivers;
+        this.live = live;
+        this.repository = repository;
+        this.history = history;
+        this.area = area;
+    }
+
+    // En producción el id sale del token del repartidor, no de la URL.
+    @PutMapping("/api/drivers/{id}/position")
+    ResponseEntity&lt;Accepted&gt; report(@PathVariable @Min(1) int id, @Valid @RequestBody GeoPoint at) {
+        area.require(at);
+        Accepted result = drivers.report(id, at);
+        HttpStatus status = result.live() || result.history() ? HttpStatus.ACCEPTED : HttpStatus.SERVICE_UNAVAILABLE;
+        return ResponseEntity.status(status).body(result);
+    }
+
+    @DeleteMapping("/api/drivers/{id}/position")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void offline(@PathVariable int id) {
+        live.remove(id);
+    }
+
+    @GetMapping("/api/drivers/nearby")
+    Nearby nearby(@Valid GeoPoint at,
+                  @RequestParam(defaultValue = "1000") @Min(1) @Max(5000) int radius,
+                  @RequestParam(defaultValue = "10") @Min(1) @Max(50) int limit) {
+        area.require(at);
+        return drivers.nearby(at, radius, limit);
+    }
+
+    @GetMapping("/api/drivers/{id}/track")
+    List&lt;TrackPoint&gt; track(@PathVariable int id,
+                           @RequestParam(defaultValue = "50") @Min(1) @Max(500) int limit) {
+        return repository.track(id, limit);
+    }
+
+    @GetMapping("/api/history/stats")
+    PositionWriter.Stats stats() {
+        return history.stats();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/web/ApiErrors.java"><code>package lab.cerca.web;
+
+import lab.cerca.geo.OutOfAreaException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+@RestControllerAdvice
+class ApiErrors {
+
+    @ExceptionHandler(OutOfAreaException.class)
+    ProblemDetail outOfArea(OutOfAreaException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, e.getMessage());
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/web/HealthController.java"><code>package lab.cerca.web;
+
+import java.util.Map;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class HealthController {
+
+    private final JdbcClient jdbc;
+
+    HealthController(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    // Sin Redis a propósito: si Redis cae, la aplicación sigue sirviendo y no hay que reiniciarla.
+    @GetMapping("/health")
+    Map&lt;String, String&gt; health() {
+        jdbc.sql("SELECT 1").query(Integer.class).single();
+        return Map.of("status", "UP");
+    }
+}</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>El <dfn data-term="health-check">health check</dfn> mira solo la base.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Incluir Redis. Con Redis caído, todas las réplicas se marcarían enfermas a la vez y un orquestador las reiniciaría, aunque estaban contestando bien desde PostgreSQL.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Con Redis caído, cada request paga hasta 500&#8239;ms antes de ir a la base. Con mucho tráfico eso ocupa hilos y conexiones: ahí va un <a href="a10-circuit-breaker.html">circuit breaker</a>, como el de A10.</dd></div>
+</dl>
+<h3 id="paso-arrancar">Paso 9. Arrancar, sembrar y mover</h3>
+<p>Compila sin pruebas, levanta todo y siembra los lugares. Las pruebas vienen en <a href="#comprueba">la sección siguiente</a>.</p>
+<pre data-lang="bash"><code>mvn -q package -DskipTests
+docker compose up -d --build
+docker compose ps
+./scripts/psql.sh &lt; scripts/sembrar.sql
+./scripts/psql.sh -c "SELECT count(*) FROM places"</code></pre>
+<p>Los cuatro servicios tienen que quedar <code>healthy</code> y la cuenta tiene que dar 20&#8239;000. Si usas <code>./mvnw</code>, cambia <code>mvn</code> por <code>./mvnw</code>. Ahora, en otra terminal, pon 20 repartidores a moverse durante un minuto:</p>
+<pre data-lang="bash" data-file="scripts/mover.sh"><code>#!/bin/sh
+# Simula repartidores que se mueven: ./scripts/mover.sh &lt;cuantos&gt; &lt;rondas&gt;
+# Cada ronda manda una posición por repartidor y espera 2 segundos.
+n=${1:-20}
+rondas=${2:-30}
+r=1
+while [ "$r" -le "$rondas" ]; do
+  i=1
+  while [ "$i" -le "$n" ]; do
+    pos=$(awk -v i="$i" -v r="$r" 'BEGIN {
+      printf "{\"lat\": %.6f, \"lon\": %.6f}", 4.640 + (i % 10) * 0.002 + r * 0.0001, -74.065 + int(i / 10) * 0.002 }')
+    curl -s -o /dev/null -X PUT "http://localhost:8080/api/drivers/$i/position" \
+      -H 'Content-Type: application/json' -d "$pos"
+    i=$((i + 1))
+  done
+  echo "ronda $r de $rondas"
+  sleep 2
+  r=$((r + 1))
+done</code></pre>
+<pre data-lang="bash"><code>sh scripts/mover.sh 20 30</code></pre>
+<p>Mientras corre, pregunta:</p>
+<pre data-lang="bash"><code>curl -s "http://localhost:8080/api/places/nearest?lat=4.65&amp;lon=-74.06&amp;k=3"
+curl -s "http://localhost:8080/api/places/within?lat=4.65&amp;lon=-74.06&amp;radius=300&amp;limit=5"
+curl -s "http://localhost:8080/api/zones/at?lat=4.65&amp;lon=-74.06"
+curl -s "http://localhost:8080/api/drivers/nearby?lat=4.65&amp;lon=-74.06&amp;radius=1000&amp;limit=5"
+curl -s "http://localhost:8080/api/drivers/1/track?limit=3"
+curl -s "http://localhost:8080/api/history/stats"</code></pre>
+<p>Lo que tiene que aparecer: tres lugares con <code>meters</code> crecientes; la zona <code>Chapinero</code>; hasta cinco repartidores con <code>"source": "redis"</code>; tres posiciones del repartidor 1, la más nueva primero; y en los contadores, <code>written</code> que crece y <code>rejected</code> y <code>discarded</code> en cero. Espera 20 segundos después de que termine el script y repite la de <code>nearby</code>: la lista tiene que salir vacía.</p>
+<h2 id="decisiones">Decisiones guiadas</h2>
+<p>Ocho preguntas sobre lo que acabas de construir. Contesta antes de mirar las fallas.</p>
+<div data-exercise="a17-cercania"></div>
+
     </article>
 
     <nav class="pager content" data-project-pager aria-label="Proyecto anterior y siguiente"></nav>
