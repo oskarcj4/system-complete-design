@@ -241,7 +241,7 @@ def arboles_fig():
         b.append(text(x + 95, 164, f'árbol {i + 1}', 'dg-tiny', 'middle'))
         if i < 2:
             b.append(text(x + 205, 115, '+', 'dg-big', 'middle'))
-    b.append(box(645, 60, 110, 46, 'puntaje', 'la suma', 'service', cls='dg-box--em'))
+    b.append(box(645, 60, 110, 46, 'puntaje', 'la suma', 'service'))
     b.append(edge(f, 'M625 110 H643'))
     b.append(text(20, 192, 'una fila que responde sí, sí, no: 0.8 + 0.3 + 0.1 = 1.2', 'dg-small'))
     return svg(f, 770, 204, 'Tres árboles que se suman',

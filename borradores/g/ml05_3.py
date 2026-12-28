@@ -29,16 +29,11 @@ add(table(['Paso', 'De → a', 'Qué viaja', 'Dónde queda'], [
 # ---------------------------------------------------------------- decisiones
 add('<h2 id="decisiones">Decisiones guiadas</h2>\n')
 add('<p>Ocho decisiones de diseño de esta guía, en el orden en que aparecen. Cada una tiene su explicación.</p>\n')
-add(figure(cards('fml05d', 'Las ocho decisiones', 'Ocho tarjetas: candidatos, instante t, join point-in-time, objetivo del ranker, separar para calibrar, curva en JSON, línea base y features en el momento.', [
-    ('Candidatos', 'Lo popular en t, sin lo visto.', 'Una consulta SQL; el techo se imprime.'),
-    ('El instante t', 'El primer evento del futuro de cada persona.', 'Las etiquetas miran desde t; las features, antes.'),
-    ('El join', 'ASOF con desigualdad estricta.', 'La misma función para el lote y la API.'),
-    ('El objetivo', 'Binario y LambdaMART, lado a lado.', 'Uno da probabilidades; el otro solo orden.'),
-    ('Calibrar', 'Con consultas apartadas enteras.', 'Las filas de una consulta no se reparten.'),
-    ('La curva', 'Dos listas en JSON.', 'Sin pickle ni scikit-learn al servir.'),
-    ('La vara', 'El conteo de ML01 y los candidatos sin reordenar.', 'Con intervalos pareados por persona.'),
-    ('Servir', 'Features calculadas en cada request.', 'Más lento, y sin dos definiciones.'),
-]), '<b>Figura ML05.D.</b> Las ocho decisiones, de un vistazo.'))
+add(figure(flow('fml05d', 'Las ocho decisiones',
+                'Ocho cajas en orden: candidatos populares; t como primer evento del futuro; join ASOF estricto; binario y LambdaMART; calibrar con consultas enteras; curva en JSON; conteo como vara; features en cada request.',
+                [('Candidatos', 'lo popular en t, sin lo visto'), ('Instante t', 'primer evento del futuro'), ('Join', 'ASOF, desigualdad estricta'), ('Objetivo', 'binario y LambdaMART'),
+                 ('Calibrar', 'consultas enteras aparte'), ('Curva', 'JSON, sin pickle'), ('Vara', 'conteo, pareado'), ('Servir', 'features en cada request')]),
+              '<b>Figura ML05.D.</b> Las ocho decisiones, de un vistazo.'))
 add(predict('ml05-ranker'))
 
 # ---------------------------------------------------------------- comprueba

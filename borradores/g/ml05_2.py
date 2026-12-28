@@ -276,10 +276,10 @@ def fila_fig():
     f = 'fml05e'
     b = []
     b.append(text(20, 24, 'una fila de entrenar.parquet', 'dg-group'))
-    for x, w, head, sub, layer in [(20, 170, 'qid, userId, movieId', 'quién y qué', 'client'), (200, 130, 'pos_cand', 'y 3 de película más', 'db'),
+    for x, w, head, sub, layer in [(20, 170, 'qid, userId, movieId', 'quién y qué', 'client'), (200, 130, 'pos_cand', '+ 4 de película', 'db'),
                                    (340, 160, 'n_usuario …', '4 de la persona', 'service'), (510, 120, 'afinidad', 'la pareja', 'cache'), (640, 110, 'y', '0 o 1', 'gpu')]:
         b.append(box(x, 36, w, 52, head, sub, layer))
-    b.append(text(20, 116, 'el ranker ve las diez features; y solo al entrenar; qid solo para agrupar', 'dg-small'))
+    b.append(text(20, 116, 'el ranker ve las diez features; y sirve para entrenar y medir; qid, para agrupar', 'dg-small'))
     return svg(f, 770, 130, 'La estructura de una fila',
                'Una fila tiene las claves qid, userId y movieId; las features de película, empezando por pos_cand; las cuatro de la persona; la afinidad de la pareja; y la etiqueta y.', '\\n'.join(b))
 

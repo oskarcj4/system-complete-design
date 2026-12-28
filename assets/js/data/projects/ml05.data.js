@@ -33,7 +33,7 @@ SD.defineExercise('ml05-ranker', {
       prompt: '¿Por qué la condición del ASOF JOIN es <code>q.t &gt; a.ts</code> y no <code>q.t &gt;= a.ts</code>?',
       options: [
         'Porque DuckDB no admite la desigualdad con igual en un ASOF JOIN.',
-        'Porque con igual la consulta tarda más: tiene que comparar dos veces cada fila.',
+        'Porque con igual la consulta tarda más: tiene que comparar cada fila de la derecha dos veces antes de elegir.',
         'Porque t es el instante del primer evento futuro: con igual, la etiqueta entraría en la feature.',
         'Porque los instantes se guardan sin zona y dos iguales pueden ser de días distintos.'
       ],
@@ -69,7 +69,7 @@ SD.defineExercise('ml05-ranker', {
       prompt: 'La curva isotónica se guarda en JSON y no como el objeto de scikit-learn con pickle. ¿Por qué?',
       options: [
         'Porque pickle no puede guardar los arreglos de NumPy que tiene el objeto.',
-        'Porque JSON hace que np.interp sea más preciso que el método del objeto.',
+        'Porque JSON hace que np.interp sea más preciso que el método del objeto, que redondea los puntos.',
         'Porque cargar un pickle puede ejecutar código y ata el servicio a la versión de la librería.',
         'Porque el JSON se puede reentrenar en el servicio sin volver a leer las etiquetas.'
       ],
