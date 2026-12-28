@@ -1,0 +1,89 @@
+# Cuatro servicios. PostgreSQL es la verdad; Elasticsearch es una copia que se puede borrar y rehacer.
+# La api entra a la base por PgBouncer con un rol sin permisos de dueño; Flyway va directo.
+# Los puertos quedan en 127.0.0.1: nada de esto se publica fuera de tu máquina.
+name: a16-busqueda
+
+services:
+  postgres:
+    image: postgres:18.7
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${DB_OWNER_PASSWORD:?falta en .env}
+      # La lee db/init/10-roles.sh la primera vez que se crea el volumen.
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?falta en .env}
+    ports:
+      - "127.0.0.1:5436:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 2s
+      retries: 30
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.2-p0
+    environment:
+      DATABASE_URL: postgres://app:${DB_OWNER_PASSWORD}@postgres:5432/app
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      DEFAULT_POOL_SIZE: 10
+      MAX_CLIENT_CONN: 200
+    ports:
+      - "127.0.0.1:6435:5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432"]
+      interval: 2s
+      retries: 30
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.4.10
+    environment:
+      discovery.type: single-node
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?falta en .env}
+      # Con usuario y contraseña, pero sin TLS: solo escucha en 127.0.0.1 y en la red de Compose.
+      xpack.security.http.ssl.enabled: "false"
+      # Un índice solo existe si alguien lo crea con su mapping. Sin esto, un bulk a un nombre mal
+      # escrito crearía un índice con un mapping inventado.
+      action.auto_create_index: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports:
+      - "127.0.0.1:9201:9200"
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - curl -fsS -u "elastic:$$ELASTIC_PASSWORD" "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=2s"
+      interval: 5s
+      retries: 40
+
+  api:
+    build: .
+    environment:
+      DB_URL: jdbc:postgresql://pgbouncer:5432/app
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD}
+      MIGRATION_URL: jdbc:postgresql://postgres:5432/app
+      DB_OWNER_PASSWORD: ${DB_OWNER_PASSWORD}
+      ES_URIS: http://elasticsearch:9200
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?falta en .env}
+      REINDEX_PARALELO: ${REINDEX_PARALELO:-false}
+    ports:
+      - "127.0.0.1:8080:8080"
+    # La api no depende de Elasticsearch para arrancar: sin él responde desde PostgreSQL.
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 5s
+      retries: 30
+
+volumes:
+  pgdata:
+  esdata:
