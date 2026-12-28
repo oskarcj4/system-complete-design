@@ -8,7 +8,7 @@ SD.defineExercise('a21-chat', {
       type: 'single',
       prompt: 'El pool de Hikari tiene 4 conexiones y quieres que 20 personas reciban respuesta a la vez. ¿Cómo se guardan los mensajes?',
       options: [
-        'Con una transacción corta antes de generar y otra al terminar, sin conexión tomada entre las dos',
+        'Con una transacción corta antes de generar, que deja la respuesta pendiente, y otra corta al terminar, sin ninguna conexión tomada entre las dos',
         'Con una sola transacción que abre antes de generar y confirma al final, para que nadie vea un turno a medias',
         'Con una transacción que se abre antes y un pool de 20 conexiones, una por cada persona que espera',
         'Sin guardar nada hasta el final: la pregunta y la respuesta se insertan juntas cuando el modelo termina'
@@ -21,10 +21,10 @@ SD.defineExercise('a21-chat', {
       type: 'single',
       prompt: 'La persona cierra la pestaña mientras el modelo todavía procesa el prompt y no ha salido ningún token. ¿Cómo se entera el servicio de chat?',
       options: [
-        'El navegador manda un último POST de despedida antes de cerrar y el servicio cancela al recibirlo',
+        'El navegador manda un último POST de despedida con el id de la respuesta antes de cerrar la pestaña, y el servicio de chat cancela la generación al recibirlo',
         'Tomcat llama a <code>onError</code> en el instante en que el socket se cierra, aunque nadie esté escribiendo',
-        'Escribe un comentario SSE cada 2&#8239;s: cuando la escritura falla, sabe que ya no hay nadie',
-        'El gateway le reenvía una señal HTTP aparte con el id de la respuesta que hay que cancelar'
+        'Escribe un comentario SSE cada 2&#8239;s en el stream y, cuando esa escritura falla, sabe que ya no hay nadie escuchando',
+        'El gateway le manda otra request HTTP con el id de la respuesta que hay que cancelar'
       ],
       answer: 2,
       explain: 'En la pila de servlets, una conexión cerrada se nota al escribir. Sin latido, durante el prefill no hay nada que escribir y el modelo seguiría trabajando para nadie. Vuelve al paso 5.'
@@ -48,9 +48,9 @@ SD.defineExercise('a21-chat', {
       prompt: 'La conversación ya no entra en 2&#8239;048 tokens. ¿Qué se le manda al modelo?',
       options: [
         'Todo el historial: cuando no entra, Ollama avisa con un error y la aplicación abre una conversación nueva',
-        'Solo el último mensaje de la persona, porque el KV cache de Ollama ya recuerda todos los turnos anteriores',
+        'Solo el último mensaje de la persona, porque el KV cache de Ollama ya recuerda todos los turnos anteriores de cada conversación y no hace falta repetirlos',
         'Los primeros turnos que entren, que son los que fijaron el tema, y se descartan los del medio y los nuevos',
-        'El prompt de sistema, un resumen de lo viejo, los pares más nuevos que entren y la pregunta'
+        'El prompt de sistema, un resumen de lo viejo, los pares de pregunta y respuesta más nuevos que entren y la pregunta'
       ],
       answer: 3,
       explain: 'El modelo no recuerda nada entre requests: lo que no está en el prompt no existe. Lo reciente importa más y el resumen conserva lo antiguo en pocos tokens. Vuelve al paso 4.'
@@ -60,10 +60,10 @@ SD.defineExercise('a21-chat', {
       type: 'single',
       prompt: '¿Cuándo se genera el título de una conversación nueva?',
       options: [
-        'Después de enviar la respuesta, en segundo plano, con una escritura condicional',
+        'Después de enviar la respuesta, en segundo plano, con una escritura que solo vale si todavía no hay título',
         'Antes de responder, en la misma request, para que la lista muestre el título desde el primer momento',
-        'En el navegador, pidiéndole a Ollama un título directamente mientras llega la respuesta',
-        'Con un trigger de PostgreSQL que llama al modelo cuando se inserta el primer mensaje'
+        'En el navegador, pidiendo el título a Ollama mientras llega la respuesta',
+        'Con un trigger de PostgreSQL que llama al modelo cuando se inserta el primer mensaje, para que ninguna conversación quede sin título aunque falle la aplicación'
       ],
       answer: 0,
       explain: 'El título no le sirve a quien espera la respuesta. Antes de responder le sumaría una generación entera al tiempo al primer token. El <code>WHERE title IS NULL</code> evita pisar un título ya puesto. Vuelve al paso 6.'
@@ -75,7 +75,7 @@ SD.defineExercise('a21-chat', {
       options: [
         'Un <code>ConcurrentHashMap</code> de claves en curso en cada réplica, que se consulta antes de generar',
         'Un <code>SELECT</code> de la clave antes del <code>INSERT</code>, dentro de la misma transacción del turno',
-        'Un índice único sobre conversación y clave, con <code>ON CONFLICT DO NOTHING</code>',
+        'Un índice único sobre la conversación y la clave en PostgreSQL: el segundo <code>INSERT</code> no inserta nada y se lee lo que dejó el primero',
         'Deshabilitar el botón de enviar en el navegador mientras dura la respuesta anterior'
       ],
       answer: 2,
