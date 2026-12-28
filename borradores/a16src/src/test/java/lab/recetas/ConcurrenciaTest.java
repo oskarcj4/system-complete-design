@@ -96,6 +96,7 @@ class ConcurrenciaTest extends Integracion {
             try {
                 soltar.await();
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();   // sin esto, el reintento ignoraría la cancelación
                 throw new IOException(e);
             }
             return Map.of();
@@ -126,6 +127,7 @@ class ConcurrenciaTest extends Integracion {
             try {
                 Thread.sleep(50);
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();   // sin esto, el reintento ignoraría la cancelación
                 throw new IOException(e);
             }
             lista.forEach(r -> escritas.add(r.id()));
@@ -159,6 +161,7 @@ class ConcurrenciaTest extends Integracion {
             try {
                 new CountDownLatch(1).await();
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();   // sin esto, el reintento ignoraría la cancelación
                 throw new IOException(e);
             }
             return Map.of();
