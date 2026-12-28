@@ -10,7 +10,7 @@ add(objectives([
 
 # ---------------------------------------------------------------- excusa
 add('<h2 id="excusa">La excusa</h2>\n')
-add(f'<p>El ranker nuevo de Mercado Barrio gana offline. ¿Lo lanzas? <a href="{M49}#offline">M49</a> explica por qué eso solo sirve para descartar: decide un <dfn data-term="ab-testing">experimento A/B</dfn>. Y antes de gastar semanas de tráfico hay dos preguntas: cuántos usuarios hacen falta, y si los registros de la política actual ya dicen algo de la nueva.</p>\n')
+add(f'<p>El ranker nuevo de Mercado Barrio gana offline. ¿Lo lanzas? <a href="{M49}#offline">M49</a> explica por qué eso solo sirve para descartar: decide un <dfn data-term="ab-test">experimento A/B</dfn>. Y antes de gastar semanas de tráfico hay dos preguntas: cuántos usuarios hacen falta, y si los registros de la política actual ya dicen algo de la nueva.</p>\n')
 add(f'<p>Esta guía arma las dos respuestas en chico: una calculadora de potencia, una tienda simulada donde tú pones el efecto real y por eso sabes si el análisis acierta, un servicio que asigna variantes, y un estimador <b>IPS</b> probado contra Open Bandit Dataset, donde hay registros de dos políticas y se puede comparar la estimación con lo medido. La línea base de la serie, lo más popular de <a href="{ML1}">ML01</a>, vuelve como una de las políticas que se evalúan sin lanzarlas.</p>\n')
 
 
@@ -50,7 +50,7 @@ fig(1, arch(), 'Todo lo que vas a armar. No hay servidores externos ni contenedo
 add(table(['#', 'De → a', 'Protocolo y formato', 'Ejemplo', 'Con qué permiso'], [
     ['1', 'terminal → <code>cli.py</code>', 'argumentos de línea de comandos', '<code>uv run exp potencia --p 0.05</code>', 'tu usuario'],
     ['2', 'curl → <code>api.py</code>', 'HTTP/1.1 en <code>127.0.0.1:8000</code>, JSON', '<code>GET /experimentos/x/resumen</code>', 'ninguno: por eso escucha solo en tu máquina'],
-    ['3', '<code>fallas.py</code> → el paquete', '<code>import</code>', '<code>simular(Mundo(perdidos=0.03), 1)</code>', 'tu usuario'],
+    ['3', '<code>fallas.py</code> → el paquete', '<code>import</code>', '<code>simular(Mundo(perdidos=0.05), 1)</code>', 'tu usuario'],
     ['4', '<code>tests/</code> → el paquete', '<code>import</code>', '<code>TestClient(crear_app(…))</code>', 'una base en una carpeta temporal'],
     ['5', '<code>obd/</code> → <code>obd.py</code>', 'archivos CSV', '<code>obd/bts/all/all.csv</code>', 'solo lectura'],
     ['6', '<code>almacen.py</code> → SQLite', 'SQL con parámetros', '<code>INSERT OR IGNORE INTO compras …</code>', 'tu usuario, un archivo del proyecto'],
@@ -108,7 +108,7 @@ add(analogy('Buscar una moneda en un cuarto a oscuras. Una moneda grande (un cam
 add(f'<p>Con α = 0.05 y potencia del 80&#8239;%, hacen falta cerca de 16 σ² / δ² usuarios por grupo (<a href="{M49}#potencia">M49</a>). Para una tasa de compra p, σ² = p (1 − p). Con p = 0.05 y δ = 0.001: 16 × 0.0475 / 0.000001 = 760 000. Como δ va al cuadrado, la mitad de δ cuesta cuatro veces más.</p>\n')
 fig(3, ficha('fml08f1', 'la potencia', 'La tasa base, el cambio mínimo δ, α y la potencia buscada.', 'Calcula cuántos usuarios por grupo hacen falta.',
              'Un número y, con el tráfico, una duración.', ['p = 0.05, δ = 0.001', '16 x 0.0475 / 0.001^2 = 760 000'],
-             'El experimento corre sin poder ver el efecto y concluye "sin diferencia".', '<code>exp/potencia.py</code>, paso 2'),
+             'El experimento corre sin poder ver el efecto y concluye "sin diferencia".', 'exp/potencia.py, paso 2'),
     'La ficha de la potencia.')
 
 add('<h3 id="ae-unidad">La unidad que se sortea</h3>\n')
@@ -132,14 +132,14 @@ add(analogy('Medir cuánto creció cada planta y no su altura final: las que ya 
 add(f'<p>Gran parte del ruido es que unas personas compran mucho y otras nada. <b>CUPED</b> resta lo que se esperaba de cada usuario por su historia: Y′ = Y − θ (X − media de X), con θ = cov(X, Y) / var(X). La varianza queda en var(Y) (1 − ρ²) (<a href="{M49}#cuped">M49</a>). La condición: X se mide antes de asignar.</p>\n')
 fig(6, ficha('fml08f2', 'CUPED', 'Por usuario: lo que hizo durante el experimento (Y) y antes (X).', 'Resta a Y la parte que X ya explicaba.',
              'La misma diferencia esperada, con menos varianza.', ['x = [1,2,3,4]  y = [2,4,6,8]', 'theta = 2  ->  y\' = [5,5,5,5]'],
-             'Hacen falta más usuarios para ver el mismo cambio.', '<code>exp/cuped.py</code>, paso 5'), 'La ficha de CUPED.')
+             'Hacen falta más usuarios para ver el mismo cambio.', 'exp/cuped.py, paso 5'), 'La ficha de CUPED.')
 
 add('<h3 id="ae-ips">IPS y SNIPS</h3>\n')
 add(analogy('Una encuesta que llamó a muchos jóvenes y pocos mayores. Para estimar a toda la ciudad, cada respuesta de un mayor pesa más: lo que era raro en la muestra se multiplica.'))
 add(f'<p>Si la política que sirvió eligió con probabilidades conocidas y las guardó (<a href="{M47}">M47</a>, <a href="{M49}#contrafactual">M49</a>), se puede estimar otra. A cada fila le toca el peso w = probabilidad nueva / propensión. <b>IPS</b> es el promedio de w × recompensa; <b>SNIPS</b> divide por la suma de los pesos, lo que baja la varianza a cambio de un sesgo chico que se achica con más datos. La <b>muestra efectiva</b>, (Σw)² / Σw², dice a cuántas filas parejas equivale lo que tienes.</p>\n')
 fig(7, ficha('fml08f3', 'el estimador IPS', 'Por fila: qué se mostró, si hubo clic y con qué probabilidad se eligió.', 'Pesa cada fila por lo que haría la política nueva dividido por la propensión.',
              'El CTR estimado de una política que no se lanzó.', ['pesos [2, 0, 4, 0], clics [1, 0, 0, 1]', 'IPS = 2/4 = 0.5   SNIPS = 2/6 = 0.33'],
-             'Solo queda lanzar para saber, o comparar registros que no son comparables.', '<code>exp/ips.py</code>, paso 7'), 'La ficha de IPS.')
+             'Solo queda lanzar para saber, o comparar registros que no son comparables.', 'exp/ips.py, paso 7'), 'La ficha de IPS.')
 
 # ---------------------------------------------------------------- endpoints
 add('<h2 id="endpoints">Los endpoints</h2>\n')

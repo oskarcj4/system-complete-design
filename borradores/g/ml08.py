@@ -1,4 +1,5 @@
 # ML08: un A/B y una evaluación contrafactual. Uso: python borradores/g/ml08.py
+import difflib
 import sys
 from pathlib import Path
 
@@ -46,13 +47,13 @@ def auto(path, marks, lang='python', limit=24):
             break
         c = [i for i in tops if i > s and need(i) <= limit] or \
             [i for i in inner if i > s and need(i) <= limit] or \
-            [i for i in range(s + 1, len(ls)) if need(i) <= limit]
+            [i for i in range(s + 1, len(ls)) if need(i) <= limit and ls[i].strip()]
         starts.append(max(c))
     plan = []
     for k, s in enumerate(starts):
         e = starts[k + 1] if k + 1 < len(starts) else len(ls)
         mm = [(sub, key) for j, sub, key in at if s <= j < e]
-        plan.append((ls[s], mm, ''))
+        plan.append((s, mm))
     return plan
 
 
@@ -60,15 +61,8 @@ def W(path, que, quien, entra, sale, where, pseudo, marks, lang='python'):
     w = Walk(lang, path, que, quien, entra, sale, where, pseudo)
     lines_ = rd(path).rstrip('\n').split('\n')
     plan = auto(path, marks, lang)
-    # from_file busca el inicio de cada bloque por su texto: se le dan los índices ya calculados
-    idx, frm = [], 0
-    for item in plan:
-        if not idx:
-            idx.append(0)
-        else:
-            idx.append(next(i for i in range(idx[-1] + 1, len(lines_)) if lines_[i] == item[0]))
-    n = 0
-    for k, (_, mm, _a) in enumerate(plan):
+    idx = [s for s, _ in plan]
+    for k, (_, mm) in enumerate(plan):
         fin = idx[k + 1] if k + 1 < len(idx) else len(lines_)
         chunk = lines_[idx[k]:fin]
         gap = 0
@@ -84,7 +78,7 @@ def W(path, que, quien, entra, sale, where, pseudo, marks, lang='python'):
             keys.append(key)
         out += chunk[p:]
         w.block('\n'.join(out), keys, '', gap)
-    assert w.full() == rd(path).rstrip('\n'), path
+    assert w.full() == rd(path).rstrip('\n'), (path, list(difflib.unified_diff(w.full().split('\n'), rd(path).rstrip('\n').split('\n'), n=2)))
     return w.html()
 
 

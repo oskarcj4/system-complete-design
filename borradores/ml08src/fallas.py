@@ -17,7 +17,7 @@ def mirar() -> None:
 
 
 def roto() -> None:
-    for perdidos in (0.0, 0.03):
+    for perdidos in (0.0, 0.05):
         c, t = simular(Mundo(perdidos=perdidos), semilla=1)
         chi2, p = srm(len(c.antes), len(t.antes))
         d = comparar(por_usuario(c), por_usuario(t))

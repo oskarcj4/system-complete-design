@@ -1,0 +1,2991 @@
+<!--META {"id": "ml08", "num": "ML08", "file": "ml08-ab.html", "title": "Un A/B y una evaluación contrafactual", "desc": "Potencia y tamaño de muestra, un A/B simulado con efecto novedad y SRM, CUPED, y evaluación IPS y SNIPS sobre Open Bandit Dataset con la propensión registrada.", "lead": "Tienes un modelo nuevo. Antes de lanzarlo necesitas saber cuántos usuarios hacen falta para ver si es mejor, cómo se lee el experimento sin engañarte y qué se puede saber con los registros que ya tienes, sin mostrarlo a nadie.", "block": "ML System Design", "time": "5 a 6 h", "mods": "M49", "exercises": true}-->
+<section class="objectives" data-toc="skip" aria-labelledby="obj">
+<h2 class="plain" id="obj">Al terminar podrás</h2>
+<ul>
+<li>Calcular cuántos usuarios por grupo necesita un experimento, con la regla 16 σ² / δ² y sin redondear, y comprobar la potencia que queda.</li>
+<li>Repartir usuarios con un hash estable, revisar el SRM antes que nada y analizar con la misma unidad que sorteaste.</li>
+<li>Simular un A/B con efecto novedad y reducir su varianza con CUPED.</li>
+<li>Estimar con IPS y SNIPS cómo le iría a una política que no mostraste, sobre Open Bandit Dataset y su propensión registrada.</li>
+<li>Provocar cuatro maneras de declarar ganador a algo que no lo es.</li>
+</ul>
+</section>
+<h2 id="excusa">La excusa</h2>
+<p>El ranker nuevo de Mercado Barrio gana offline. ¿Lo lanzas? <a href="../modules/m49-experimentos.html#offline">M49</a> explica por qué eso solo sirve para descartar: decide un <dfn data-term="ab-test">experimento A/B</dfn>. Y antes de gastar semanas de tráfico hay dos preguntas: cuántos usuarios hacen falta, y si los registros de la política actual ya dicen algo de la nueva.</p>
+<p>Esta guía arma las dos respuestas en chico: una calculadora de potencia, una tienda simulada donde tú pones el efecto real y por eso sabes si el análisis acierta, un servicio que asigna variantes, y un estimador <b>IPS</b> probado contra Open Bandit Dataset, donde hay registros de dos políticas y se puede comparar la estimación con lo medido. La línea base de la serie, lo más popular de <a href="ml01-linea-base.html">ML01</a>, vuelve como una de las políticas que se evalúan sin lanzarlas.</p>
+<figure class="figure" data-arch>
+<div class="figure-frame">
+<svg viewBox="0 0 770 430" role="img" aria-labelledby="fml081t fml081d">
+<title id="fml081t">Experimentos: qué corre dónde</title>
+<desc id="fml081d">Todo corre en tu máquina. A la izquierda tu terminal, curl, fallas.py y las pruebas. En el centro el paquete exp con potencia, asignacion, estadistica, simulador, cuped, mirar, ips, obd y politicas, evaluar y cli, api y almacen. A la derecha, la carpeta obd con los CSV y la base SQLite. Seis flechas: el comando, curl a la API, fallas.py, las pruebas, la lectura de los CSV y la escritura en SQLite.</desc>
+<defs><marker id="fml081a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-frame" x="8" y="8" width="754" height="414" rx="8"/>
+<text class="dg-group" x="20" y="412" text-anchor="start">tu máquina</text>
+<g data-part="terminal"><rect class="dg-layer" x="24" y="40" width="140" height="46" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="94" y="59" text-anchor="middle">tu terminal</text><text class="dg-tiny dg-mono" x="94" y="75" text-anchor="middle">uv run exp …</text></g>
+<g data-part="curl"><rect class="dg-layer" x="24" y="130" width="140" height="46" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="94" y="149" text-anchor="middle">curl</text><text class="dg-tiny dg-mono" x="94" y="165" text-anchor="middle">HTTP :8000</text></g>
+<g data-part="fallas"><rect class="dg-layer" x="24" y="220" width="140" height="46" rx="8" style="--c: var(--l-external)"/><text class="dg-label" x="94" y="239" text-anchor="middle">fallas.py</text><text class="dg-tiny dg-mono" x="94" y="255" text-anchor="middle">cuatro fallas</text></g>
+<g data-part="tests"><rect class="dg-layer" x="24" y="310" width="140" height="46" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="94" y="329" text-anchor="middle">tests/</text><text class="dg-tiny dg-mono" x="94" y="345" text-anchor="middle">pytest</text></g>
+<rect class="dg-frame" x="200" y="28" width="370" height="340" rx="8"/>
+<text class="dg-group" x="212" y="46" text-anchor="start">el paquete exp</text>
+<g data-part="potencia"><rect class="dg-layer" x="212" y="62" width="166" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="295" y="87" text-anchor="middle">potencia.py</text></g>
+<g data-part="asignacion"><rect class="dg-layer" x="392" y="62" width="166" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="475" y="87" text-anchor="middle">asignacion.py</text></g>
+<g data-part="estadistica"><rect class="dg-layer" x="212" y="120" width="166" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="295" y="145" text-anchor="middle">estadistica.py</text></g>
+<g data-part="simulador"><rect class="dg-layer" x="392" y="120" width="166" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="475" y="145" text-anchor="middle">simulador.py</text></g>
+<g data-part="cuped"><rect class="dg-layer" x="212" y="178" width="166" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="295" y="203" text-anchor="middle">cuped.py</text></g>
+<g data-part="mirar"><rect class="dg-layer" x="392" y="178" width="166" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="475" y="203" text-anchor="middle">mirar.py</text></g>
+<g data-part="ips"><rect class="dg-layer" x="212" y="236" width="166" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="295" y="261" text-anchor="middle">ips.py</text></g>
+<g data-part="politicas"><rect class="dg-layer" x="392" y="236" width="166" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="475" y="261" text-anchor="middle">obd, politicas</text></g>
+<g data-part="evaluar"><rect class="dg-layer" x="212" y="294" width="166" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="295" y="319" text-anchor="middle">evaluar.py, cli.py</text></g>
+<g data-part="api"><rect class="dg-layer" x="392" y="294" width="166" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="475" y="319" text-anchor="middle">api.py, almacen.py</text></g>
+<g data-part="obd"><rect class="dg-layer" x="608" y="60" width="140" height="46" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="678" y="79" text-anchor="middle">obd/</text><text class="dg-tiny dg-mono" x="678" y="95" text-anchor="middle">CSV de zr-obp</text></g>
+<g data-part="sqlite"><rect class="dg-layer" x="608" y="291" width="140" height="46" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="678" y="310" text-anchor="middle">experimentos.db</text><text class="dg-tiny dg-mono" x="678" y="326" text-anchor="middle">SQLite</text></g>
+<path class="dg-edge" d="M164 63 H198" marker-end="url(#fml081a)"/>
+<path class="dg-edge" d="M164 153 H186 V386 H475 V336" marker-end="url(#fml081a)"/>
+<path class="dg-edge" d="M164 243 H198" marker-end="url(#fml081a)"/>
+<path class="dg-edge" d="M164 333 H198" marker-end="url(#fml081a)"/>
+<path class="dg-edge" d="M608 83 H584 V256 H560" marker-end="url(#fml081a)"/>
+<path class="dg-edge" d="M558 314 H606" marker-end="url(#fml081a)"/>
+<g class="pl-pin"><circle cx="181" cy="63" r="10"/><text x="181" y="67" text-anchor="middle">1</text></g>
+<g class="pl-pin"><circle cx="320" cy="386" r="10"/><text x="320" y="390" text-anchor="middle">2</text></g>
+<g class="pl-pin"><circle cx="181" cy="243" r="10"/><text x="181" y="247" text-anchor="middle">3</text></g>
+<g class="pl-pin"><circle cx="181" cy="333" r="10"/><text x="181" y="337" text-anchor="middle">4</text></g>
+<g class="pl-pin"><circle cx="584" cy="160" r="10"/><text x="584" y="164" text-anchor="middle">5</text></g>
+<g class="pl-pin"><circle cx="588" cy="314" r="10"/><text x="588" y="318" text-anchor="middle">6</text></g>
+</svg>
+</div>
+<figcaption><b>Figura ML08.1.</b> Todo lo que vas a armar. No hay servidores externos ni contenedores: un paquete de Python, unos CSV y un archivo SQLite.</figcaption>
+</figure>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>#</th><th>De → a</th><th>Protocolo y formato</th><th>Ejemplo</th><th>Con qué permiso</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>terminal → <code>cli.py</code></td><td>argumentos de línea de comandos</td><td><code>uv run exp potencia --p 0.05</code></td><td>tu usuario</td></tr>
+<tr><td>2</td><td>curl → <code>api.py</code></td><td>HTTP/1.1 en <code>127.0.0.1:8000</code>, JSON</td><td><code>GET /experimentos/x/resumen</code></td><td>ninguno: por eso escucha solo en tu máquina</td></tr>
+<tr><td>3</td><td><code>fallas.py</code> → el paquete</td><td><code>import</code></td><td><code>simular(Mundo(perdidos=0.05), 1)</code></td><td>tu usuario</td></tr>
+<tr><td>4</td><td><code>tests/</code> → el paquete</td><td><code>import</code></td><td><code>TestClient(crear_app(…))</code></td><td>una base en una carpeta temporal</td></tr>
+<tr><td>5</td><td><code>obd/</code> → <code>obd.py</code></td><td>archivos CSV</td><td><code>obd/bts/all/all.csv</code></td><td>solo lectura</td></tr>
+<tr><td>6</td><td><code>almacen.py</code> → SQLite</td><td>SQL con parámetros</td><td><code>INSERT OR IGNORE INTO compras …</code></td><td>tu usuario, un archivo del proyecto</td></tr>
+</tbody>
+</table>
+</div>
+<p>Hacia Internet solo salen dos descargas, una vez: las dependencias con uv y el repositorio que trae los datos. No se envía nada tuyo a ninguna parte.</p>
+<h3 id="excusa-viaje">El viaje, por adelantado</h3>
+<p>Un experimento de punta a punta. La versión con cada salto está en <a href="#viaje">El viaje de un dato</a>.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 240" role="img" aria-labelledby="fml08v0t fml08v0d">
+<title id="fml08v0t">Un experimento en ocho pasos</title>
+<desc id="fml08v0d">Calcular el tamaño, asignar, exponer, registrar compras, revisar SRM, ajustar con CUPED, comparar y decidir.</desc>
+<defs><marker id="fml08v0a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">Potencia</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">cuántos usuarios</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#fml08v0a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">Asignar</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">hash estable</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#fml08v0a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">Exponer</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">una fila por usuario</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#fml08v0a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">Registrar</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">cada compra una vez</text>
+<path class="dg-edge" d="M673.75 92 V120 H96.25 V128" marker-end="url(#fml08v0a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="130" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="156" text-anchor="middle">SRM</text>
+<text class="dg-tiny" x="96.25" y="176" text-anchor="middle">primero</text>
+<path class="dg-edge" d="M174.5 165 H208.5" marker-end="url(#fml08v0a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="212.5" y="130" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="156" text-anchor="middle">CUPED</text>
+<text class="dg-tiny" x="288.75" y="176" text-anchor="middle">menos ruido</text>
+<path class="dg-edge" d="M367 165 H401" marker-end="url(#fml08v0a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="405" y="130" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="156" text-anchor="middle">Comparar</text>
+<text class="dg-tiny" x="481.25" y="176" text-anchor="middle">diferencia e intervalo</text>
+<path class="dg-edge" d="M559.5 165 H593.5" marker-end="url(#fml08v0a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="597.5" y="130" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="156" text-anchor="middle">Decidir</text>
+<text class="dg-tiny" x="673.75" y="176" text-anchor="middle">en la fecha fijada</text>
+</svg>
+</div>
+<figcaption><b>Figura ML08.2.</b> El orden importa: un SRM invalida todo lo que viene después.</figcaption>
+</figure>
+<h2 id="antes">Antes de empezar</h2>
+<h3 id="ae-repaso">Lo que viene de ML00 y ML01</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 196" role="img" aria-labelledby="fml08rt fml08rd">
+<title id="fml08rt">Lo que vuelve</title>
+<desc id="fml08rd">Tres ideas: el intervalo, la diferencia y lo popular.</desc>
+<defs><marker id="fml08ra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="16" width="232.667" height="164" rx="8"/>
+<text class="dg-group" x="32.0" y="40" text-anchor="start">Intervalos</text>
+<text class="dg-tiny" x="32.0" y="62" text-anchor="start" style="font-weight:600">Lo que se vio</text>
+<text class="dg-tiny" x="32.0" y="80" text-anchor="start">Una media sola no dice cuánto puede</text><text class="dg-tiny" x="32.0" y="95" text-anchor="start">moverse (ML01).</text>
+<text class="dg-tiny" x="32.0" y="122" text-anchor="start" style="font-weight:600">Cómo vuelve</text>
+<text class="dg-tiny" x="32.0" y="140" text-anchor="start">Cada diferencia del A/B y cada</text><text class="dg-tiny" x="32.0" y="155" text-anchor="start">SNIPS llevan el suyo.</text>
+<rect class="dg-layer" style="--c: var(--l-service)" x="268.667" y="16" width="232.667" height="164" rx="8"/>
+<text class="dg-group" x="280.66666666666663" y="40" text-anchor="start">Diferencia pareada</text>
+<text class="dg-tiny" x="280.66666666666663" y="62" text-anchor="start" style="font-weight:600">Lo que se vio</text>
+<text class="dg-tiny" x="280.66666666666663" y="80" text-anchor="start">Comparar a los mismos usuarios</text><text class="dg-tiny" x="280.66666666666663" y="95" text-anchor="start">quita ruido (ML01).</text>
+<text class="dg-tiny" x="280.66666666666663" y="122" text-anchor="start" style="font-weight:600">Cómo vuelve</text>
+<text class="dg-tiny" x="280.66666666666663" y="140" text-anchor="start">CUPED busca lo mismo con la</text><text class="dg-tiny" x="280.66666666666663" y="155" text-anchor="start">historia de cada usuario.</text>
+<rect class="dg-layer" style="--c: var(--l-service)" x="517.333" y="16" width="232.667" height="164" rx="8"/>
+<text class="dg-group" x="529.3333333333333" y="40" text-anchor="start">Lo popular</text>
+<text class="dg-tiny" x="529.3333333333333" y="62" text-anchor="start" style="font-weight:600">Lo que se vio</text>
+<text class="dg-tiny" x="529.3333333333333" y="80" text-anchor="start">La línea base de la serie (ML01).</text>
+<text class="dg-tiny" x="529.3333333333333" y="107" text-anchor="start" style="font-weight:600">Cómo vuelve</text>
+<text class="dg-tiny" x="529.3333333333333" y="125" text-anchor="start">Es una política que se evalúa sin</text><text class="dg-tiny" x="529.3333333333333" y="140" text-anchor="start">lanzarla.</text>
+</svg>
+</div>
+<figcaption><b>Figura ML08.R.</b> Lo que vuelve, y dónde.</figcaption>
+</figure>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Idea</th><th>Dónde se explica</th><th>Dónde la usas aquí</th></tr></thead>
+<tbody>
+<tr><td>El intervalo</td><td><a href="ml01-linea-base.html#ae-bootstrap">ML01, El bootstrap</a></td><td><a href="#paso-ips">Paso 7</a></td></tr>
+<tr><td>La diferencia pareada</td><td><a href="ml01-linea-base.html#ae-pareada">ML01</a></td><td><a href="#paso-cuped">Paso 5</a></td></tr>
+<tr><td>Lo popular</td><td><a href="ml01-linea-base.html#ae-popular">ML01</a></td><td><a href="#paso-obd">Paso 8</a></td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="ae-instalar">Qué tienes que tener instalado</h3>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Herramienta</th><th>Para qué</th><th>Cómo comprobarlo</th></tr></thead>
+<tbody>
+<tr><td>Git Bash, solo en Windows</td><td>Los comandos son de bash.</td><td><code>bash --version</code></td></tr>
+<tr><td>git</td><td>Traer los datos en el paso 8 y subir tu repositorio.</td><td><code>git --version</code></td></tr>
+<tr><td>uv</td><td>Instala Python 3.13 y las dependencias.</td><td><code>uv --version</code></td></tr>
+<tr><td>curl</td><td>Hablar con la API.</td><td><code>curl --version</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>La terminal y uv se instalan como en <a href="ml00-laboratorio.html#ae-terminal">ML00</a>. La guía funciona sola: no usa MovieLens ni el código de las anteriores.</p>
+<h3 id="ae-lamina">Los términos de la guía</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 244" role="img" aria-labelledby="fml08lt fml08ld">
+<title id="fml08lt">Lámina ML08.A: los términos</title>
+<desc id="fml08ld">Nueve términos en una rejilla.</desc>
+<defs><marker id="fml08la" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="16" width="232.667" height="60" rx="8"/>
+<text class="dg-label" x="136.33333333333331" y="42" text-anchor="middle">Potencia</text>
+<text class="dg-tiny dg-mono" x="136.33333333333331" y="60" text-anchor="middle">P(ver lo que existe)</text>
+<g class="pl-pin"><circle cx="36" cy="32" r="10"/><text x="36" y="36" text-anchor="middle">1</text></g>
+<rect class="dg-layer" style="--c: var(--l-service)" x="268.667" y="16" width="232.667" height="60" rx="8"/>
+<text class="dg-label" x="384.99999999999994" y="42" text-anchor="middle">δ (delta)</text>
+<text class="dg-tiny dg-mono" x="384.99999999999994" y="60" text-anchor="middle">cambio mínimo</text>
+<g class="pl-pin"><circle cx="284.667" cy="32" r="10"/><text x="284.667" y="36" text-anchor="middle">2</text></g>
+<rect class="dg-layer" style="--c: var(--l-service)" x="517.333" y="16" width="232.667" height="60" rx="8"/>
+<text class="dg-label" x="633.6666666666666" y="42" text-anchor="middle">Unidad</text>
+<text class="dg-tiny dg-mono" x="633.6666666666666" y="60" text-anchor="middle">lo que se sortea</text>
+<g class="pl-pin"><circle cx="533.333" cy="32" r="10"/><text x="533.333" y="36" text-anchor="middle">3</text></g>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="92" width="232.667" height="60" rx="8"/>
+<text class="dg-label" x="136.33333333333331" y="118" text-anchor="middle">SRM</text>
+<text class="dg-tiny dg-mono" x="136.33333333333331" y="136" text-anchor="middle">reparto roto</text>
+<g class="pl-pin"><circle cx="36" cy="108" r="10"/><text x="36" y="112" text-anchor="middle">4</text></g>
+<rect class="dg-layer" style="--c: var(--l-service)" x="268.667" y="92" width="232.667" height="60" rx="8"/>
+<text class="dg-label" x="384.99999999999994" y="118" text-anchor="middle">Novedad</text>
+<text class="dg-tiny dg-mono" x="384.99999999999994" y="136" text-anchor="middle">efecto que se apaga</text>
+<g class="pl-pin"><circle cx="284.667" cy="108" r="10"/><text x="284.667" y="112" text-anchor="middle">5</text></g>
+<rect class="dg-layer" style="--c: var(--l-service)" x="517.333" y="92" width="232.667" height="60" rx="8"/>
+<text class="dg-label" x="633.6666666666666" y="118" text-anchor="middle">CUPED</text>
+<text class="dg-tiny dg-mono" x="633.6666666666666" y="136" text-anchor="middle">restar la historia</text>
+<g class="pl-pin"><circle cx="533.333" cy="108" r="10"/><text x="533.333" y="112" text-anchor="middle">6</text></g>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="168" width="232.667" height="60" rx="8"/>
+<text class="dg-label" x="136.33333333333331" y="194" text-anchor="middle">Propensión</text>
+<text class="dg-tiny dg-mono" x="136.33333333333331" y="212" text-anchor="middle">P con que se eligió</text>
+<g class="pl-pin"><circle cx="36" cy="184" r="10"/><text x="36" y="188" text-anchor="middle">7</text></g>
+<rect class="dg-layer" style="--c: var(--l-service)" x="268.667" y="168" width="232.667" height="60" rx="8"/>
+<text class="dg-label" x="384.99999999999994" y="194" text-anchor="middle">IPS</text>
+<text class="dg-tiny dg-mono" x="384.99999999999994" y="212" text-anchor="middle">pesar por 1 / p</text>
+<g class="pl-pin"><circle cx="284.667" cy="184" r="10"/><text x="284.667" y="188" text-anchor="middle">8</text></g>
+<rect class="dg-layer" style="--c: var(--l-service)" x="517.333" y="168" width="232.667" height="60" rx="8"/>
+<text class="dg-label" x="633.6666666666666" y="194" text-anchor="middle">SNIPS</text>
+<text class="dg-tiny dg-mono" x="633.6666666666666" y="212" text-anchor="middle">dividir por Σ pesos</text>
+<g class="pl-pin"><circle cx="533.333" cy="184" r="10"/><text x="533.333" y="188" text-anchor="middle">9</text></g>
+</svg>
+</div>
+<figcaption><b>Figura ML08.A.</b> Los nueve términos. La clave dice dónde se explica cada uno.</figcaption>
+</figure>
+<ol class="plate-key">
+  <li><b>Potencia</b><span>La probabilidad de detectar un efecto que existe. <a href="#ae-potencia">Potencia</a></span></li>
+  <li><b>δ</b><span>El cambio más chico que justificaría lanzar. Lo fija el negocio. <a href="#ae-potencia">Potencia</a></span></li>
+  <li><b>Unidad de aleatorización</b><span>Lo que se sortea: aquí, el usuario. <a href="#ae-unidad">La unidad</a></span></li>
+  <li><b>SRM</b><span>Los grupos no tienen el tamaño que deberían. <a href="#ae-srm">SRM y novedad</a></span></li>
+  <li><b>Efecto novedad</b><span>Lo nuevo sube al principio y después baja. <a href="#ae-srm">SRM y novedad</a></span></li>
+  <li><b>CUPED</b><span>Restar lo que cada usuario iba a hacer igual. <a href="#ae-cuped">CUPED</a></span></li>
+  <li><b>Propensión</b><span>La probabilidad con que la política eligió lo que mostró. <a href="#ae-ips">IPS</a></span></li>
+  <li><b>IPS</b><span>Estimar otra política pesando cada fila por 1 / propensión. <a href="#ae-ips">IPS</a></span></li>
+  <li><b>SNIPS</b><span>IPS dividido por la suma de los pesos. <a href="#ae-ips">IPS</a></span></li>
+</ol>
+<h3 id="ae-potencia">Potencia y tamaño de muestra</h3>
+<aside class="callout callout--analogy">
+  <p class="callout-label">Analogía</p>
+  <p>Buscar una moneda en un cuarto a oscuras. Una moneda grande (un cambio grande) se encuentra con una linterna chica. Para una diminuta necesitas mucha más luz, y si apagas la linterna antes de tiempo dirás que no había moneda.</p>
+</aside>
+<p>Con α = 0.05 y potencia del 80&#8239;%, hacen falta cerca de 16 σ² / δ² usuarios por grupo (<a href="../modules/m49-experimentos.html#potencia">M49</a>). Para una tasa de compra p, σ² = p (1 − p). Con p = 0.05 y δ = 0.001: 16 × 0.0475 / 0.000001 = 760 000. Como δ va al cuadrado, la mitad de δ cuesta cuatro veces más.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 326" role="img" aria-labelledby="fml08f1t fml08f1d">
+<title id="fml08f1t">Ficha: la potencia</title>
+<desc id="fml08f1d">Ficha de la potencia. Qué entra: La tasa base, el cambio mínimo δ, α y la potencia buscada. Qué hace: Calcula cuántos usuarios por grupo hacen falta. Qué sale: Un número y, con el tráfico, una duración. Ejemplo: p = 0.05, δ = 0.001 16 x 0.0475 / 0.001^2 = 760 000 Qué falla sin él: El experimento corre sin poder ver el efecto y concluye "sin diferencia". Dónde vive: exp/potencia.py, paso 2</desc>
+<defs><marker id="fml08f1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-box" x="20" y="16" width="212" height="102" rx="8"/>
+<text class="dg-group" x="32" y="36" text-anchor="start">Qué entra</text>
+<text class="dg-tiny" x="32" y="56" text-anchor="start">La tasa base, el cambio mínimo</text>
+<text class="dg-tiny" x="32" y="72" text-anchor="start">δ, α y la potencia buscada.</text>
+<rect class="dg-layer" style="--c: var(--l-gpu)" x="279" y="16" width="212" height="102" rx="8"/>
+<text class="dg-group" x="291" y="36" text-anchor="start">Qué hace</text>
+<text class="dg-tiny" x="291" y="56" text-anchor="start">Calcula cuántos usuarios por</text>
+<text class="dg-tiny" x="291" y="72" text-anchor="start">grupo hacen falta.</text>
+<rect class="dg-box" x="538" y="16" width="212" height="102" rx="8"/>
+<text class="dg-group" x="550" y="36" text-anchor="start">Qué sale</text>
+<text class="dg-tiny" x="550" y="56" text-anchor="start">Un número y, con el tráfico,</text>
+<text class="dg-tiny" x="550" y="72" text-anchor="start">una duración.</text>
+<path class="dg-edge" d="M234 67 H275" marker-end="url(#fml08f1a)"/>
+<path class="dg-edge" d="M493 67 H534" marker-end="url(#fml08f1a)"/>
+<rect class="dg-box" x="20" y="132" width="730" height="78" rx="8" style="fill: var(--bg-2)"/>
+<text class="dg-group" x="32" y="152" text-anchor="start">Ejemplo</text>
+<text class="dg-tiny dg-mono" x="32" y="172" style="white-space:pre">p = 0.05, δ = 0.001</text>
+<text class="dg-tiny dg-mono" x="32" y="188" style="white-space:pre">16 x 0.0475 / 0.001^2 = 760 000</text>
+<rect class="dg-warnbox" x="20" y="224" width="357" height="86" rx="8"/>
+<text class="dg-group" x="32" y="244" text-anchor="start">Qué falla sin él</text>
+<text class="dg-tiny" x="32" y="264" text-anchor="start">El experimento corre sin poder ver el efecto y</text>
+<text class="dg-tiny" x="32" y="280" text-anchor="start">concluye "sin diferencia".</text>
+<rect class="dg-box" x="393" y="224" width="357" height="86" rx="8"/>
+<text class="dg-group" x="405" y="244" text-anchor="start">Dónde vive</text>
+<text class="dg-tiny" x="405" y="264" text-anchor="start">exp/potencia.py, paso 2</text>
+</svg>
+</div>
+<figcaption><b>Figura ML08.3.</b> La ficha de la potencia.</figcaption>
+</figure>
+<h3 id="ae-unidad">La unidad que se sortea</h3>
+<aside class="callout callout--analogy">
+  <p class="callout-label">Analogía</p>
+  <p>Probar dos recetas en un comedor. Si cambias de receta en cada cucharada, nadie puede decir cuál le gustó. Se sortean comensales, y se cuenta una opinión por comensal, aunque haya repetido tres platos.</p>
+</aside>
+<p>Se sortea al usuario (<a href="../modules/m49-experimentos.html#ab-rec">M49</a>), con un hash del nombre del experimento y su id. El análisis tiene que respetarlo: las visitas de una persona se parecen entre sí, así que contarlas como personas distintas hace creer que hay más información de la que hay. Si la métrica es "compras por visita", el <b>método delta</b> calcula su error usando una fila por usuario.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 160" role="img" aria-labelledby="fml08ut fml08ud">
+<title id="fml08ut">Dos usuarios, ocho visitas</title>
+<desc id="fml08ud">Usuario 1 compra en sus cuatro visitas, usuario 2 en ninguna. Contando visitas el error es 0.189; contando usuarios, 0.5.</desc>
+<defs><marker id="fml08ua" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="128" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="128" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">Contar visitas</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Contar usuarios</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">8 observaciones "independientes"</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">tasa 4 / 8 = 0.5</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">error = raíz(0.25 / 7) = 0.189</text>
+<text class="dg-small" x="32" y="126" text-anchor="start">intervalo demasiado angosto</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">2 usuarios: [4 de 4] y [0 de 4]</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">tasa 4 / 8 = 0.5</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">método delta: error = 0.5</text>
+<text class="dg-small" x="405" y="126" text-anchor="start">la incertidumbre real</text>
+</svg>
+</div>
+<figcaption><b>Figura ML08.4.</b> La misma tasa, con errores muy distintos. Es la cuenta de <code>test_analizar_por_visita_promete_de_mas</code>.</figcaption>
+</figure>
+<h3 id="ae-srm">SRM y efecto novedad</h3>
+<aside class="callout callout--analogy">
+  <p class="callout-label">Analogía</p>
+  <p>Una balanza que se revisa antes de pesar. Si marca algo con los platos vacíos, ninguna medida posterior sirve. El SRM es esa revisión.</p>
+</aside>
+<p>Un <b>SRM</b> (sample ratio mismatch) es un reparto que se aparta del esperado más de lo que explica el azar. Con 1 000 000 contra 995 000, χ² = 2 × 2 500² / 997 500 = 12.53 (<a href="../modules/m49-experimentos.html#trampas">M49</a>). La causa suele ser que algo saca usuarios de un solo grupo, y lo que sacó no es una muestra al azar. La <b>novedad</b> es distinta: el reparto está bien, pero la primera semana exagera el efecto.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 160" role="img" aria-labelledby="fml08st fml08sd">
+<title id="fml08st">Qué delata cada problema</title>
+<desc id="fml08sd">El SRM se ve en el tamaño de los grupos; la novedad, en la curva día por día.</desc>
+<defs><marker id="fml08sa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-box" x="20" y="16" width="357" height="128" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="128" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">SRM</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Novedad</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">se mira: cuántos usuarios hay</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">prueba: chi cuadrado</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">umbral: p &lt; 0.001</text>
+<text class="dg-small" x="32" y="126" text-anchor="start">respuesta: no leer el resultado</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">se mira: la diferencia día por día</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">prueba: la forma de la curva</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">primer día alto, después baja</text>
+<text class="dg-small" x="405" y="126" text-anchor="start">respuesta: decidir con la parte estable</text>
+</svg>
+</div>
+<figcaption><b>Figura ML08.5.</b> Dos problemas distintos, dos revisiones distintas.</figcaption>
+</figure>
+<h3 id="ae-cuped">CUPED</h3>
+<aside class="callout callout--analogy">
+  <p class="callout-label">Analogía</p>
+  <p>Medir cuánto creció cada planta y no su altura final: las que ya eran altas dejan de confundir.</p>
+</aside>
+<p>Gran parte del ruido es que unas personas compran mucho y otras nada. <b>CUPED</b> resta lo que se esperaba de cada usuario por su historia: Y′ = Y − θ (X − media de X), con θ = cov(X, Y) / var(X). La varianza queda en var(Y) (1 − ρ²) (<a href="../modules/m49-experimentos.html#cuped">M49</a>). La condición: X se mide antes de asignar.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 326" role="img" aria-labelledby="fml08f2t fml08f2d">
+<title id="fml08f2t">Ficha: CUPED</title>
+<desc id="fml08f2d">Ficha de CUPED. Qué entra: Por usuario: lo que hizo durante el experimento (Y) y antes (X). Qué hace: Resta a Y la parte que X ya explicaba. Qué sale: La misma diferencia esperada, con menos varianza. Ejemplo: x = [1,2,3,4]  y = [2,4,6,8] theta = 2  -&gt;  y' = [5,5,5,5] Qué falla sin él: Hacen falta más usuarios para ver el mismo cambio. Dónde vive: exp/cuped.py, paso 5</desc>
+<defs><marker id="fml08f2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-box" x="20" y="16" width="212" height="102" rx="8"/>
+<text class="dg-group" x="32" y="36" text-anchor="start">Qué entra</text>
+<text class="dg-tiny" x="32" y="56" text-anchor="start">Por usuario: lo que hizo</text>
+<text class="dg-tiny" x="32" y="72" text-anchor="start">durante el experimento (Y) y</text>
+<text class="dg-tiny" x="32" y="88" text-anchor="start">antes (X).</text>
+<rect class="dg-layer" style="--c: var(--l-gpu)" x="279" y="16" width="212" height="102" rx="8"/>
+<text class="dg-group" x="291" y="36" text-anchor="start">Qué hace</text>
+<text class="dg-tiny" x="291" y="56" text-anchor="start">Resta a Y la parte que X ya</text>
+<text class="dg-tiny" x="291" y="72" text-anchor="start">explicaba.</text>
+<rect class="dg-box" x="538" y="16" width="212" height="102" rx="8"/>
+<text class="dg-group" x="550" y="36" text-anchor="start">Qué sale</text>
+<text class="dg-tiny" x="550" y="56" text-anchor="start">La misma diferencia esperada,</text>
+<text class="dg-tiny" x="550" y="72" text-anchor="start">con menos varianza.</text>
+<path class="dg-edge" d="M234 67 H275" marker-end="url(#fml08f2a)"/>
+<path class="dg-edge" d="M493 67 H534" marker-end="url(#fml08f2a)"/>
+<rect class="dg-box" x="20" y="132" width="730" height="78" rx="8" style="fill: var(--bg-2)"/>
+<text class="dg-group" x="32" y="152" text-anchor="start">Ejemplo</text>
+<text class="dg-tiny dg-mono" x="32" y="172" style="white-space:pre">x = [1,2,3,4]  y = [2,4,6,8]</text>
+<text class="dg-tiny dg-mono" x="32" y="188" style="white-space:pre">theta = 2  -&gt;  y' = [5,5,5,5]</text>
+<rect class="dg-warnbox" x="20" y="224" width="357" height="86" rx="8"/>
+<text class="dg-group" x="32" y="244" text-anchor="start">Qué falla sin él</text>
+<text class="dg-tiny" x="32" y="264" text-anchor="start">Hacen falta más usuarios para ver el mismo cambio.</text>
+<rect class="dg-box" x="393" y="224" width="357" height="86" rx="8"/>
+<text class="dg-group" x="405" y="244" text-anchor="start">Dónde vive</text>
+<text class="dg-tiny" x="405" y="264" text-anchor="start">exp/cuped.py, paso 5</text>
+</svg>
+</div>
+<figcaption><b>Figura ML08.6.</b> La ficha de CUPED.</figcaption>
+</figure>
+<h3 id="ae-ips">IPS y SNIPS</h3>
+<aside class="callout callout--analogy">
+  <p class="callout-label">Analogía</p>
+  <p>Una encuesta que llamó a muchos jóvenes y pocos mayores. Para estimar a toda la ciudad, cada respuesta de un mayor pesa más: lo que era raro en la muestra se multiplica.</p>
+</aside>
+<p>Si la política que sirvió eligió con probabilidades conocidas y las guardó (<a href="../modules/m47-exploracion.html">M47</a>, <a href="../modules/m49-experimentos.html#contrafactual">M49</a>), se puede estimar otra. A cada fila le toca el peso w = probabilidad nueva / propensión. <b>IPS</b> es el promedio de w × recompensa; <b>SNIPS</b> divide por la suma de los pesos, lo que baja la varianza a cambio de un sesgo chico que se achica con más datos. La <b>muestra efectiva</b>, (Σw)² / Σw², dice a cuántas filas parejas equivale lo que tienes.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 326" role="img" aria-labelledby="fml08f3t fml08f3d">
+<title id="fml08f3t">Ficha: el estimador IPS</title>
+<desc id="fml08f3d">Ficha del estimador IPS. Qué entra: Por fila: qué se mostró, si hubo clic y con qué probabilidad se eligió. Qué hace: Pesa cada fila por lo que haría la política nueva dividido por la propensión. Qué sale: El CTR estimado de una política que no se lanzó. Ejemplo: pesos [2, 0, 4, 0], clics [1, 0, 0, 1] IPS = 2/4 = 0.5   SNIPS = 2/6 = 0.33 Qué falla sin él: Solo queda lanzar para saber, o comparar registros que no son comparables. Dónde vive: exp/ips.py, paso 7</desc>
+<defs><marker id="fml08f3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-box" x="20" y="16" width="212" height="102" rx="8"/>
+<text class="dg-group" x="32" y="36" text-anchor="start">Qué entra</text>
+<text class="dg-tiny" x="32" y="56" text-anchor="start">Por fila: qué se mostró, si</text>
+<text class="dg-tiny" x="32" y="72" text-anchor="start">hubo clic y con qué</text>
+<text class="dg-tiny" x="32" y="88" text-anchor="start">probabilidad se eligió.</text>
+<rect class="dg-layer" style="--c: var(--l-gpu)" x="279" y="16" width="212" height="102" rx="8"/>
+<text class="dg-group" x="291" y="36" text-anchor="start">Qué hace</text>
+<text class="dg-tiny" x="291" y="56" text-anchor="start">Pesa cada fila por lo que</text>
+<text class="dg-tiny" x="291" y="72" text-anchor="start">haría la política nueva</text>
+<text class="dg-tiny" x="291" y="88" text-anchor="start">dividido por la propensión.</text>
+<rect class="dg-box" x="538" y="16" width="212" height="102" rx="8"/>
+<text class="dg-group" x="550" y="36" text-anchor="start">Qué sale</text>
+<text class="dg-tiny" x="550" y="56" text-anchor="start">El CTR estimado de una</text>
+<text class="dg-tiny" x="550" y="72" text-anchor="start">política que no se lanzó.</text>
+<path class="dg-edge" d="M234 67 H275" marker-end="url(#fml08f3a)"/>
+<path class="dg-edge" d="M493 67 H534" marker-end="url(#fml08f3a)"/>
+<rect class="dg-box" x="20" y="132" width="730" height="78" rx="8" style="fill: var(--bg-2)"/>
+<text class="dg-group" x="32" y="152" text-anchor="start">Ejemplo</text>
+<text class="dg-tiny dg-mono" x="32" y="172" style="white-space:pre">pesos [2, 0, 4, 0], clics [1, 0, 0, 1]</text>
+<text class="dg-tiny dg-mono" x="32" y="188" style="white-space:pre">IPS = 2/4 = 0.5   SNIPS = 2/6 = 0.33</text>
+<rect class="dg-warnbox" x="20" y="224" width="357" height="86" rx="8"/>
+<text class="dg-group" x="32" y="244" text-anchor="start">Qué falla sin él</text>
+<text class="dg-tiny" x="32" y="264" text-anchor="start">Solo queda lanzar para saber, o comparar registros que</text>
+<text class="dg-tiny" x="32" y="280" text-anchor="start">no son comparables.</text>
+<rect class="dg-box" x="393" y="224" width="357" height="86" rx="8"/>
+<text class="dg-group" x="405" y="244" text-anchor="start">Dónde vive</text>
+<text class="dg-tiny" x="405" y="264" text-anchor="start">exp/ips.py, paso 7</text>
+</svg>
+</div>
+<figcaption><b>Figura ML08.7.</b> La ficha de IPS.</figcaption>
+</figure>
+<h2 id="endpoints">Los endpoints</h2>
+<p>Comandos para calcular y analizar, y una API chica para asignar y registrar.</p>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Comando</th><th>Qué hace</th></tr></thead>
+<tbody>
+<tr><td><code>uv run exp potencia --p 0.05 --delta 0.001</code></td><td>Usuarios por grupo y la potencia que queda.</td></tr>
+<tr><td><code>uv run exp ab --novedad 0.01</code></td><td>Un A/B simulado: SRM, diferencia simple, CUPED y la curva por día.</td></tr>
+<tr><td><code>uv run exp obd zr-obp/obd</code></td><td>IPS y SNIPS de dos políticas, contra lo medido.</td></tr>
+</tbody>
+</table>
+</div>
+<div class="endpoint">
+<div class="ep-head"><span class="ep-method" data-m="GET">GET</span><code class="ep-path">/experimentos/{experimento}/asignacion/{usuario}</code></div>
+<p class="ep-desc">Dice qué variante toca y registra la exposición. Pedirlo dos veces da lo mismo y deja una sola fila.</p>
+<div class="ep-body">
+<p class="ep-sec">Respuesta</p>
+<pre data-lang="json"><code>{"usuario": "ana", "variante": "control"}</code></pre>
+<p class="ep-sec">Códigos de respuesta</p>
+<ul class="ep-responses"><li><span class="st st--2xx">200</span><span>variante, o null si queda fuera del tráfico</span></li></ul>
+</div>
+</div>
+<div class="endpoint">
+<div class="ep-head"><span class="ep-method" data-m="POST">POST</span><code class="ep-path">/experimentos/{experimento}/compras</code></div>
+<p class="ep-desc">Registra una compra con un id de evento que la hace idempotente.</p>
+<div class="ep-body">
+<p class="ep-sec">Request</p>
+<pre data-lang="json"><code>{"evento_id": "c-1", "usuario": "ana"}</code></pre>
+<p class="ep-sec">Respuesta</p>
+<pre data-lang="json"><code>{"registrada": true}</code></pre>
+<p class="ep-sec">Códigos de respuesta</p>
+<ul class="ep-responses"><li><span class="st st--2xx">201</span><span>registrada, o false si ya estaba</span></li><li><span class="st st--4xx">422</span><span>falta un campo</span></li></ul>
+</div>
+</div>
+<div class="endpoint">
+<div class="ep-head"><span class="ep-method" data-m="GET">GET</span><code class="ep-path">/experimentos/{experimento}/resumen</code></div>
+<p class="ep-desc">Usuarios por grupo, SRM y, solo si el reparto está sano, la diferencia.</p>
+<div class="ep-body">
+<p class="ep-sec">Respuesta</p>
+<pre data-lang="json"><code>{"usuarios": {"control": …, "tratamiento": …},
+ "srm": {"chi2": …, "p": …},
+ "valido": true,
+ "resultado": {"diferencia": …, "bajo": …, "alto": …, "p": …}}</code></pre>
+<p class="ep-sec">Códigos de respuesta</p>
+<ul class="ep-responses"><li><span class="st st--2xx">200</span><span>resumen</span></li><li><span class="st st--4xx">409</span><span>faltan usuarios en algún grupo</span></li></ul>
+</div>
+</div>
+<h2 id="dependencias">Dependencias</h2>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Paquete</th><th>Versión</th><th>Para qué</th></tr></thead>
+<tbody>
+<tr><td>numpy</td><td>2.5.5</td><td>Simular y calcular.</td></tr>
+<tr><td>scipy</td><td>1.18.1</td><td>La normal y la prueba χ².</td></tr>
+<tr><td>fastapi</td><td>0.165.0</td><td>La API.</td></tr>
+<tr><td>uvicorn</td><td>0.54.0</td><td>El servidor.</td></tr>
+<tr><td>pytest</td><td>9.2.0</td><td>Las pruebas.</td></tr>
+<tr><td>httpx</td><td>0.29.0</td><td>El cliente de pruebas de FastAPI.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Son las versiones que la serie verificó en PyPI el 26 de noviembre de 2026 para ML02. <span class="badge badge--doc">Documentado</span> Para esta guía no se volvieron a consultar.</p>
+<h2 id="infraestructura">La infraestructura</h2>
+<p>No hay contenedores. El estado del experimento vive en <code>experimentos.db</code>, un archivo de SQLite que crea la API: dos tablas, y la base misma impide contar dos veces.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 142" role="img" aria-labelledby="fml08tt fml08td">
+<title id="fml08tt">Las dos tablas</title>
+<desc id="fml08td">exposiciones con clave experimento y usuario; compras con clave evento_id.</desc>
+<defs><marker id="fml08ta" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-db)" x="20" y="16" width="350" height="110" rx="8"/>
+<text class="dg-group" x="34" y="40" text-anchor="start">exposiciones</text>
+<text class="dg-small dg-mono" x="34" y="66" style="white-space:pre">experimento  PK</text>
+<text class="dg-small dg-mono" x="34" y="86" style="white-space:pre">usuario      PK</text>
+<text class="dg-small dg-mono" x="34" y="106" style="white-space:pre">variante     control | tratamiento</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="400" y="16" width="350" height="110" rx="8"/>
+<text class="dg-group" x="414" y="40" text-anchor="start">compras</text>
+<text class="dg-small dg-mono" x="414" y="66" style="white-space:pre">evento_id    PK</text>
+<text class="dg-small dg-mono" x="414" y="86" style="white-space:pre">experimento</text>
+<text class="dg-small dg-mono" x="414" y="106" style="white-space:pre">usuario</text>
+</svg>
+</div>
+<figcaption><b>Figura ML08.8.</b> La clave de cada tabla es la regla: un usuario está expuesto una vez, una compra cuenta una vez.</figcaption>
+</figure>
+<h2 id="paso-a-paso">Paso a paso</h2>
+<aside class="hito" id="hito-1" data-toc="skip" aria-labelledby="hito-1-t">
+  <p class="hito-num">Hito 1 de 3, unos 75 min</p>
+  <p class="hito-title" id="hito-1-t">Cuántos usuarios y quién va a cada grupo</p>
+  <p>El proyecto, la calculadora de potencia y el reparto con su revisión.</p>
+  <ol class="hito-steps">
+    <li><a href="#paso-proyecto">1. El proyecto</a></li>
+    <li><a href="#paso-potencia">2. Potencia</a></li>
+    <li><a href="#paso-reparto">3. Reparto y análisis</a></li>
+  </ol>
+</aside>
+<h3 id="paso-proyecto">1. El proyecto</h3>
+<div class="step-map" data-where="terminal">
+  <dl class="step-map-rows">
+    <div><dt>Entra</dt><dd>Una carpeta vacía.</dd></div>
+    <div><dt>Sale</dt><dd>Un paquete instalable.</dd></div>
+    <div><dt>Cambia</dt><dd>Existe el comando <code>uv run</code> para todo lo que sigue.</dd></div>
+    <div><dt>Concepto nuevo</dt><dd><a href="#ae-instalar">uv</a></dd></div>
+    <div><dt>Tiempo</dt><dd>10 min</dd></div>
+  </dl>
+</div>
+<p>Crea la carpeta, con <code>exp/</code> y <code>tests/</code> adentro, y estos tres archivos.</p>
+<pre data-lang="bash"><code>mkdir -p ml08-ab/exp ml08-ab/tests
+cd ml08-ab</code></pre>
+<div class="file-card" data-where="terminal">
+  <h4 class="file-card-path" id="archivo-pyproject-toml">pyproject.toml<span class="file-card-size">27 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>Declara las dependencias y el comando <code>exp</code>.</dd></div>
+    <div><dt>Quién lo usa</dt><dd>uv.</dd></div>
+    <div><dt>Qué entra</dt><dd>Nada.</dd></div>
+    <div><dt>Qué sale</dt><dd>Un entorno con las versiones fijadas.</dd></div>
+  </dl>
+</div>
+<div class="pseudo">
+  <p class="pseudo-label">En palabras, antes del código</p>
+  <ol>
+    <li>Nombrar el proyecto y fijar cada versión.</li>
+    <li>Declarar el comando y dónde están el paquete y las pruebas.</li>
+  </ol>
+</div>
+<pre data-lang="toml"><code>[project]
+name = "ml08-ab"
+version = "0.1.0"
+description = "Potencia, un A/B simulado con novedad y SRM, CUPED, e IPS y SNIPS sobre Open Bandit Dataset."
+requires-python = "&gt;=3.13"
+# (1)
+dependencies = [
+    "numpy==2.5.5",
+    "scipy==1.18.1",
+    "fastapi==0.165.0",
+    "uvicorn==0.54.0",
+]
+
+[dependency-groups]
+# (2)
+dev = ["pytest==9.2.0", "httpx==0.29.0"]
+
+[project.scripts]
+# (3)
+exp = "exp.cli:main"</code></pre>
+<ol class="code-key">
+  <li>Cuatro dependencias para correr.</li>
+  <li>Dos más, solo para las pruebas.</li>
+  <li>El comando <code>exp</code> llama a <code>main</code> de <code>cli.py</code>, que llega en el paso 9.</li>
+</ol>
+<pre data-lang="toml"><code>[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["exp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]</code></pre>
+<details class="solution file-full" data-toc="skip">
+  <summary>Ver pyproject.toml completo, sin marcas, para copiar</summary>
+  <div class="solution-body">
+<pre data-lang="toml" data-file="pyproject.toml"><code>[project]
+name = "ml08-ab"
+version = "0.1.0"
+description = "Potencia, un A/B simulado con novedad y SRM, CUPED, e IPS y SNIPS sobre Open Bandit Dataset."
+requires-python = "&gt;=3.13"
+dependencies = [
+    "numpy==2.5.5",
+    "scipy==1.18.1",
+    "fastapi==0.165.0",
+    "uvicorn==0.54.0",
+]
+
+[dependency-groups]
+dev = ["pytest==9.2.0", "httpx==0.29.0"]
+
+[project.scripts]
+exp = "exp.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["exp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]</code></pre>
+  </div>
+</details>
+<div class="file-card" data-where="terminal">
+  <h4 class="file-card-path" id="archivo-exp-init-py">exp/__init__.py<span class="file-card-size">1 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>Marca la carpeta como paquete.</dd></div>
+    <div><dt>Quién lo usa</dt><dd>Todos los imports.</dd></div>
+    <div><dt>Qué entra</dt><dd>Nada.</dd></div>
+    <div><dt>Qué sale</dt><dd>El paquete <code>exp</code>.</dd></div>
+  </dl>
+</div>
+<pre data-lang="python" data-file="exp/__init__.py"><code>"""Experimentos: potencia, A/B, CUPED y evaluación contrafactual."""</code></pre>
+<pre data-lang="text"><code># .gitignore
+.venv/
+__pycache__/
+*.db
+zr-obp/</code></pre>
+<div data-exercise="ml08-p-proyecto"></div>
+<aside class="callout callout--try">
+  <p class="callout-label">Pruébalo ahora</p>
+<pre data-lang="bash"><code>uv sync
+uv run python -c "import exp; print(exp.__doc__)"</code></pre>
+  <p>Imprime <code>Experimentos: potencia, A/B, CUPED y evaluación contrafactual.</code></p>
+</aside>
+<h3 id="paso-potencia">2. Cuántos usuarios hacen falta</h3>
+<div class="step-map" data-where="potencia">
+  <dl class="step-map-rows">
+    <div><dt>Entra</dt><dd>La tasa base y δ.</dd></div>
+    <div><dt>Sale</dt><dd>Usuarios por grupo y potencia.</dd></div>
+    <div><dt>Cambia</dt><dd>El tamaño se decide antes de empezar.</dd></div>
+    <div><dt>Concepto nuevo</dt><dd><a href="#ae-potencia">Potencia</a></dd></div>
+    <div><dt>Tiempo</dt><dd>20 min</dd></div>
+  </dl>
+</div>
+<p>La regla del módulo es un atajo. El archivo trae también la cuenta sin redondear y la de dos proporciones, que usa la varianza de cada grupo.</p>
+<div class="file-card" data-where="potencia">
+  <h4 class="file-card-path" id="archivo-exp-potencia-py">exp/potencia.py<span class="file-card-size">39 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>Calcula tamaños de muestra y potencia.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>cli.py</code> y las pruebas.</dd></div>
+    <div><dt>Qué entra</dt><dd>p, δ, α y potencia.</dd></div>
+    <div><dt>Qué sale</dt><dd>Enteros y una probabilidad.</dd></div>
+  </dl>
+</div>
+<div class="pseudo">
+  <p class="pseudo-label">En palabras, antes del código</p>
+  <ol>
+    <li>La regla rápida: 16 varianza / δ².</li>
+    <li>Con los z de α y de la potencia, sin redondear.</li>
+    <li>Para dos tasas: un error estándar si no hay efecto y otro si lo hay.</li>
+    <li>La potencia es la probabilidad de pasar el corte cuando el efecto es δ.</li>
+  </ol>
+</div>
+<pre data-lang="python"><code>"""Cuántos usuarios por grupo hacen falta antes de empezar un A/B."""
+from math import ceil, sqrt
+
+from scipy.stats import norm
+
+
+# (1)
+def regla_16(varianza: float, delta: float) -&gt; float:
+    """n por grupo con alfa = 0.05 a dos colas y potencia del 80 %."""
+    return 16 * varianza / delta**2
+
+
+def n_medias(varianza: float, delta: float, alfa: float = 0.05,
+             potencia: float = 0.8) -&gt; int:
+    """Lo mismo sin redondear 15.7 a 16, para cualquier alfa y potencia."""
+    # (2)
+    z = norm.ppf(1 - alfa / 2) + norm.ppf(potencia)
+    return ceil(2 * z**2 * varianza / delta**2)</code></pre>
+<ol class="code-key">
+  <li>La regla del módulo.</li>
+  <li>z de 1 − α/2 más z de la potencia: 1.96 + 0.84 = 2.8.</li>
+</ol>
+<pre data-lang="python"><code>def n_proporciones(p: float, delta: float, alfa: float = 0.05,
+                   potencia: float = 0.8) -&gt; int:
+    """Dos tasas: la varianza de cada grupo se calcula por separado."""
+    q = p + delta
+    medio = (p + q) / 2
+    z_alfa = norm.ppf(1 - alfa / 2)
+    z_beta = norm.ppf(potencia)
+    # (3)
+    bajo_h0 = z_alfa * sqrt(2 * medio * (1 - medio))
+    bajo_h1 = z_beta * sqrt(p * (1 - p) + q * (1 - q))
+    return ceil((bajo_h0 + bajo_h1) ** 2 / delta**2)
+
+
+def potencia_de(n: int, p: float, delta: float, alfa: float = 0.05) -&gt; float:
+    """Probabilidad de detectar delta con n usuarios por grupo."""
+    q = p + delta
+    medio = (p + q) / 2
+    se_h0 = sqrt(2 * medio * (1 - medio) / n)
+    se_h1 = sqrt((p * (1 - p) + q * (1 - q)) / n)
+    # (4)
+    corte = norm.ppf(1 - alfa / 2) * se_h0
+    # (5)
+    return float(norm.cdf((abs(delta) - corte) / se_h1)
+                 + norm.cdf((-abs(delta) - corte) / se_h1))</code></pre>
+<ol class="code-key" style="counter-reset: ck 2">
+  <li>Si no hubiera efecto, los dos grupos tendrían la misma tasa media.</li>
+  <li>La diferencia mínima que se va a llamar significativa.</li>
+  <li>Se cuentan las dos colas.</li>
+</ol>
+<details class="solution file-full" data-toc="skip">
+  <summary>Ver exp/potencia.py completo, sin marcas, para copiar</summary>
+  <div class="solution-body">
+<pre data-lang="python" data-file="exp/potencia.py"><code>"""Cuántos usuarios por grupo hacen falta antes de empezar un A/B."""
+from math import ceil, sqrt
+
+from scipy.stats import norm
+
+
+def regla_16(varianza: float, delta: float) -&gt; float:
+    """n por grupo con alfa = 0.05 a dos colas y potencia del 80 %."""
+    return 16 * varianza / delta**2
+
+
+def n_medias(varianza: float, delta: float, alfa: float = 0.05,
+             potencia: float = 0.8) -&gt; int:
+    """Lo mismo sin redondear 15.7 a 16, para cualquier alfa y potencia."""
+    z = norm.ppf(1 - alfa / 2) + norm.ppf(potencia)
+    return ceil(2 * z**2 * varianza / delta**2)
+
+
+def n_proporciones(p: float, delta: float, alfa: float = 0.05,
+                   potencia: float = 0.8) -&gt; int:
+    """Dos tasas: la varianza de cada grupo se calcula por separado."""
+    q = p + delta
+    medio = (p + q) / 2
+    z_alfa = norm.ppf(1 - alfa / 2)
+    z_beta = norm.ppf(potencia)
+    bajo_h0 = z_alfa * sqrt(2 * medio * (1 - medio))
+    bajo_h1 = z_beta * sqrt(p * (1 - p) + q * (1 - q))
+    return ceil((bajo_h0 + bajo_h1) ** 2 / delta**2)
+
+
+def potencia_de(n: int, p: float, delta: float, alfa: float = 0.05) -&gt; float:
+    """Probabilidad de detectar delta con n usuarios por grupo."""
+    q = p + delta
+    medio = (p + q) / 2
+    se_h0 = sqrt(2 * medio * (1 - medio) / n)
+    se_h1 = sqrt((p * (1 - p) + q * (1 - q)) / n)
+    corte = norm.ppf(1 - alfa / 2) * se_h0
+    return float(norm.cdf((abs(delta) - corte) / se_h1)
+                 + norm.cdf((-abs(delta) - corte) / se_h1))</code></pre>
+  </div>
+</details>
+<div data-exercise="ml08-p-potencia"></div>
+<aside class="callout callout--try">
+  <p class="callout-label">Pruébalo ahora</p>
+<pre data-lang="bash"><code>uv run python -c "from exp import potencia as p; print(round(p.regla_16(0.0475, 0.001)), p.n_medias(1.0, 1.0))"</code></pre>
+  <p><code>760000 16</code>: el número del módulo, y 15.7 redondeado hacia arriba.</p>
+</aside>
+<h3 id="paso-reparto">3. Repartir, revisar y analizar</h3>
+<div class="step-map" data-where="asignacion estadistica">
+  <dl class="step-map-rows">
+    <div><dt>Entra</dt><dd>Ids de usuario y compras.</dd></div>
+    <div><dt>Sale</dt><dd>Una variante, el SRM y una diferencia con intervalo.</dd></div>
+    <div><dt>Cambia</dt><dd>El análisis usa la misma unidad que el sorteo.</dd></div>
+    <div><dt>Concepto nuevo</dt><dd><a href="#ae-unidad">La unidad</a></dd></div>
+    <div><dt>Tiempo</dt><dd>30 min</dd></div>
+  </dl>
+</div>
+<p>El hash hace que la misma persona vea siempre lo mismo, sin guardar nada. El nombre del experimento entra en el hash para que dos experimentos repartan de forma independiente.</p>
+<div class="file-card" data-where="asignacion">
+  <h4 class="file-card-path" id="archivo-exp-asignacion-py">exp/asignacion.py<span class="file-card-size">17 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>Decide la variante.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>api.py</code>.</dd></div>
+    <div><dt>Qué entra</dt><dd>Usuario, experimento y tráfico.</dd></div>
+    <div><dt>Qué sale</dt><dd><code>control</code>, <code>tratamiento</code> o nada.</dd></div>
+  </dl>
+</div>
+<div class="pseudo">
+  <p class="pseudo-label">En palabras, antes del código</p>
+  <ol>
+    <li>Calcular un bucket de 0 a 999.</li>
+    <li>Si está dentro del tráfico, la mitad baja es control.</li>
+  </ol>
+</div>
+<pre data-lang="python"><code>"""Quién ve qué: un hash estable del usuario y del nombre del experimento."""
+from hashlib import sha256
+
+BUCKETS = 1000
+
+
+def bucket(usuario: str, experimento: str) -&gt; int:
+    # (1)
+    crudo = sha256(f"{experimento}:{usuario}".encode()).digest()
+    return int.from_bytes(crudo[:8], "big") % BUCKETS
+
+
+def variante(usuario: str, experimento: str, trafico: int = 100) -&gt; str | None:
+    """Los primeros `trafico` buckets entran: la mitad a cada grupo."""
+    b = bucket(usuario, experimento)
+    # (2)
+    if b &gt;= trafico:
+        return None
+    return "control" if b &lt; trafico // 2 else "tratamiento"</code></pre>
+<ol class="code-key">
+  <li>SHA-256 y no <code>hash()</code> de Python, que cambia en cada proceso.</li>
+  <li>Fuera del experimento: no se registra nada.</li>
+</ol>
+<details class="solution file-full" data-toc="skip">
+  <summary>Ver exp/asignacion.py completo, sin marcas, para copiar</summary>
+  <div class="solution-body">
+<pre data-lang="python" data-file="exp/asignacion.py"><code>"""Quién ve qué: un hash estable del usuario y del nombre del experimento."""
+from hashlib import sha256
+
+BUCKETS = 1000
+
+
+def bucket(usuario: str, experimento: str) -&gt; int:
+    crudo = sha256(f"{experimento}:{usuario}".encode()).digest()
+    return int.from_bytes(crudo[:8], "big") % BUCKETS
+
+
+def variante(usuario: str, experimento: str, trafico: int = 100) -&gt; str | None:
+    """Los primeros `trafico` buckets entran: la mitad a cada grupo."""
+    b = bucket(usuario, experimento)
+    if b &gt;= trafico:
+        return None
+    return "control" if b &lt; trafico // 2 else "tratamiento"</code></pre>
+  </div>
+</details>
+<div class="file-card" data-where="estadistica">
+  <h4 class="file-card-path" id="archivo-exp-estadistica-py">exp/estadistica.py<span class="file-card-size">62 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>SRM, comparación y error por unidad.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>cli.py</code>, <code>api.py</code> y <code>fallas.py</code>.</dd></div>
+    <div><dt>Qué entra</dt><dd>Arreglos por usuario.</dd></div>
+    <div><dt>Qué sale</dt><dd>Una <code>Diferencia</code>.</dd></div>
+  </dl>
+</div>
+<div class="pseudo">
+  <p class="pseudo-label">En palabras, antes del código</p>
+  <ol>
+    <li>Comparar el reparto observado con el esperado.</li>
+    <li>Restar las medias y armar el intervalo con los dos errores.</li>
+    <li>Para razones como compras por visita, usar el método delta.</li>
+    <li>Dejar a mano la forma equivocada, para poder verla fallar.</li>
+  </ol>
+</div>
+<pre data-lang="python"><code>"""SRM, diferencia entre grupos y la varianza de una métrica por usuario."""
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.stats import chisquare, norm
+
+# (1)
+UMBRAL_SRM = 0.001
+
+
+@dataclass
+class Diferencia:
+    control: float
+    tratamiento: float
+    diferencia: float
+    bajo: float
+    alto: float
+    p: float</code></pre>
+<ol class="code-key">
+  <li>El umbral del módulo.</li>
+</ol>
+<pre data-lang="python"><code># (2)
+def srm(control: int, tratamiento: int,
+        parte_control: float = 0.5) -&gt; tuple[float, float]:
+    """chi2 y valor p del reparto observado contra el esperado."""
+    total = control + tratamiento
+    esperado = [total * parte_control, total * (1 - parte_control)]
+    r = chisquare([control, tratamiento], esperado)
+    return float(r.statistic), float(r.pvalue)
+
+
+def _resultado(mc: float, sc: float, mt: float, st: float) -&gt; Diferencia:
+    d = mt - mc
+    # (3)
+    se = float(np.hypot(sc, st))
+    p = 1.0 if se == 0 else float(2 * norm.sf(abs(d) / se))
+    return Diferencia(mc, mt, d, d - 1.96 * se, d + 1.96 * se, p)
+
+
+def media_y_se(y: np.ndarray) -&gt; tuple[float, float]:
+    """Un valor por unidad aleatorizada: aquí, por usuario."""
+    return float(np.mean(y)), float(np.sqrt(np.var(y, ddof=1) / len(y)))</code></pre>
+<ol class="code-key" style="counter-reset: ck 1">
+  <li>χ² de Pearson sobre los dos tamaños.</li>
+  <li>Los errores de dos grupos independientes se suman en cuadratura.</li>
+</ol>
+<pre data-lang="python"><code>def razon_y_se(suma: np.ndarray, veces: np.ndarray) -&gt; tuple[float, float]:
+    """Compras por visita cuando se sorteó al usuario: método delta."""
+    r = suma.sum() / veces.sum()
+    # (4)
+    resto = suma - r * veces
+    se = np.sqrt(np.var(resto, ddof=1) / (len(suma) * np.mean(veces) ** 2))
+    return float(r), float(se)
+
+
+# (5)
+def ingenua_y_se(suma: np.ndarray, veces: np.ndarray) -&gt; tuple[float, float]:
+    """El error: tratar cada visita como si fuera una persona distinta."""
+    n = veces.sum()
+    r = suma.sum() / n
+    se = np.sqrt(r * (1 - r) / (n - 1))
+    return float(r), float(se)
+
+
+def comparar(control: np.ndarray, tratamiento: np.ndarray) -&gt; Diferencia:
+    return _resultado(*media_y_se(control), *media_y_se(tratamiento))
+
+
+def comparar_razon(c: tuple, t: tuple, se=razon_y_se) -&gt; Diferencia:
+    return _resultado(*se(*c), *se(*t))</code></pre>
+<ol class="code-key" style="counter-reset: ck 3">
+  <li>Cuánto se aparta cada usuario de lo que sus visitas harían esperar.</li>
+  <li>Trata cada visita como una persona: es la falla 3.</li>
+</ol>
+<details class="solution file-full" data-toc="skip">
+  <summary>Ver exp/estadistica.py completo, sin marcas, para copiar</summary>
+  <div class="solution-body">
+<pre data-lang="python" data-file="exp/estadistica.py"><code>"""SRM, diferencia entre grupos y la varianza de una métrica por usuario."""
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.stats import chisquare, norm
+
+UMBRAL_SRM = 0.001
+
+
+@dataclass
+class Diferencia:
+    control: float
+    tratamiento: float
+    diferencia: float
+    bajo: float
+    alto: float
+    p: float
+
+
+def srm(control: int, tratamiento: int,
+        parte_control: float = 0.5) -&gt; tuple[float, float]:
+    """chi2 y valor p del reparto observado contra el esperado."""
+    total = control + tratamiento
+    esperado = [total * parte_control, total * (1 - parte_control)]
+    r = chisquare([control, tratamiento], esperado)
+    return float(r.statistic), float(r.pvalue)
+
+
+def _resultado(mc: float, sc: float, mt: float, st: float) -&gt; Diferencia:
+    d = mt - mc
+    se = float(np.hypot(sc, st))
+    p = 1.0 if se == 0 else float(2 * norm.sf(abs(d) / se))
+    return Diferencia(mc, mt, d, d - 1.96 * se, d + 1.96 * se, p)
+
+
+def media_y_se(y: np.ndarray) -&gt; tuple[float, float]:
+    """Un valor por unidad aleatorizada: aquí, por usuario."""
+    return float(np.mean(y)), float(np.sqrt(np.var(y, ddof=1) / len(y)))
+
+
+def razon_y_se(suma: np.ndarray, veces: np.ndarray) -&gt; tuple[float, float]:
+    """Compras por visita cuando se sorteó al usuario: método delta."""
+    r = suma.sum() / veces.sum()
+    resto = suma - r * veces
+    se = np.sqrt(np.var(resto, ddof=1) / (len(suma) * np.mean(veces) ** 2))
+    return float(r), float(se)
+
+
+def ingenua_y_se(suma: np.ndarray, veces: np.ndarray) -&gt; tuple[float, float]:
+    """El error: tratar cada visita como si fuera una persona distinta."""
+    n = veces.sum()
+    r = suma.sum() / n
+    se = np.sqrt(r * (1 - r) / (n - 1))
+    return float(r), float(se)
+
+
+def comparar(control: np.ndarray, tratamiento: np.ndarray) -&gt; Diferencia:
+    return _resultado(*media_y_se(control), *media_y_se(tratamiento))
+
+
+def comparar_razon(c: tuple, t: tuple, se=razon_y_se) -&gt; Diferencia:
+    return _resultado(*se(*c), *se(*t))</code></pre>
+  </div>
+</details>
+<div data-exercise="ml08-p-reparto"></div>
+<aside class="callout callout--try">
+  <p class="callout-label">Pruébalo ahora</p>
+<pre data-lang="bash"><code>uv run python -c "from exp.estadistica import srm; print(srm(1_000_000, 995_000))"</code></pre>
+  <p>Dos números: χ² cerca de 12.53 y un valor p menor que 0.001.</p>
+</aside>
+<aside class="callout callout--done">
+  <p class="callout-label">Qué ya funciona</p>
+  <ul>
+    <li>La potencia y el tamaño de muestra.</li>
+    <li>El reparto estable y el chequeo de SRM.</li>
+  </ul>
+  <p>Compruébalo de una vez:</p>
+<pre data-lang="bash"><code>uv run python -c "from exp.asignacion import variante; print(variante('ana', 'x', 1000) == variante('ana', 'x', 1000))"</code></pre>
+  <p><code>True</code>.</p>
+</aside>
+<aside class="hito" id="hito-2" data-toc="skip" aria-labelledby="hito-2-t">
+  <p class="hito-num">Hito 2 de 3, unos 100 min</p>
+  <p class="hito-title" id="hito-2-t">Un A/B de punta a punta</p>
+  <p>Una tienda simulada donde conoces la verdad, CUPED y el servicio.</p>
+  <ol class="hito-steps">
+    <li><a href="#paso-simulador">4. La tienda</a></li>
+    <li><a href="#paso-cuped">5. CUPED</a></li>
+    <li><a href="#paso-api">6. El servicio</a></li>
+  </ol>
+</aside>
+<h3 id="paso-simulador">4. La tienda simulada</h3>
+<div class="step-map" data-where="simulador">
+  <dl class="step-map-rows">
+    <div><dt>Entra</dt><dd>El efecto real que tú eliges.</dd></div>
+    <div><dt>Sale</dt><dd>Visitas y compras por usuario y día, y la historia previa.</dd></div>
+    <div><dt>Cambia</dt><dd>Ahora puedes saber si el análisis acertó.</dd></div>
+    <div><dt>Concepto nuevo</dt><dd><a href="#ae-srm">SRM y novedad</a></dd></div>
+    <div><dt>Tiempo</dt><dd>30 min</dd></div>
+  </dl>
+</div>
+<p>Cada usuario tiene su propia probabilidad de comprar y su propio ritmo de visitas. Los números de esta tienda son supuestos de la guía. <span class="badge badge--ref">Diseño de referencia</span></p>
+<div class="file-card" data-where="simulador">
+  <h4 class="file-card-path" id="archivo-exp-simulador-py">exp/simulador.py<span class="file-card-size">66 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>Genera los dos grupos.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>cli.py</code> y <code>fallas.py</code>.</dd></div>
+    <div><dt>Qué entra</dt><dd>Un <code>Mundo</code> y una semilla.</dd></div>
+    <div><dt>Qué sale</dt><dd>Dos <code>Grupo</code>.</dd></div>
+  </dl>
+</div>
+<div class="pseudo">
+  <p class="pseudo-label">En palabras, antes del código</p>
+  <ol>
+    <li>Sortear el gusto y el ritmo de cada usuario.</li>
+    <li>Generar 28 días de historia y los días del experimento.</li>
+    <li>Sumar el efecto y la novedad solo al tratamiento.</li>
+    <li>Si se pide, perder usuarios activos del tratamiento.</li>
+  </ol>
+</div>
+<pre data-lang="python"><code>"""Una tienda de mentira con usuarios muy distintos entre sí.
+
+Los supuestos son de la guía, no de ninguna tienda real.
+"""
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass
+# (1)
+class Grupo:
+    visitas: np.ndarray   # usuarios x días
+    compras: np.ndarray   # usuarios x días
+    antes: np.ndarray     # compras de cada usuario antes del experimento</code></pre>
+<ol class="code-key">
+  <li>Tres arreglos: la estructura que come todo lo demás.</li>
+</ol>
+<pre data-lang="python"><code>@dataclass
+# (2)
+class Mundo:
+    usuarios: int = 20_000       # por grupo
+    dias: int = 14
+    tasa: float = 0.05           # probabilidad media de comprar en una visita
+    efecto: float = 0.0          # suma a la probabilidad, para siempre
+    novedad: float = 0.0         # suma extra el primer día
+    dias_novedad: float = 3.0    # cuánto tarda en apagarse
+    perdidos: float = 0.0        # fracción del tratamiento que no se registra
+
+
+# (3)
+def efecto_del_dia(m: Mundo, dia: int) -&gt; float:
+    return m.efecto + m.novedad * float(np.exp(-dia / m.dias_novedad))</code></pre>
+<ol class="code-key" style="counter-reset: ck 1">
+  <li>Las perillas, con sus valores por defecto.</li>
+  <li>El efecto fijo más la novedad, que decae.</li>
+</ol>
+<pre data-lang="python"><code>def _grupo(m: Mundo, tratado: bool, rng: np.random.Generator) -&gt; Grupo:
+    # (4)
+    gusto = rng.beta(0.5, 0.5 / m.tasa - 0.5, size=m.usuarios)
+    ritmo = rng.gamma(1.0, 0.5, size=m.usuarios)   # visitas por día
+    # (5)
+    antes = rng.binomial(rng.poisson(ritmo * 28), gusto)
+    visitas = rng.poisson(ritmo[:, None], size=(m.usuarios, m.dias))
+    compras = np.zeros_like(visitas)
+    for dia in range(m.dias):
+        extra = efecto_del_dia(m, dia) if tratado else 0.0
+        compras[:, dia] = rng.binomial(visitas[:, dia],
+                                       np.clip(gusto + extra, 0, 1))
+    if tratado and m.perdidos &gt; 0:
+        # Se pierden sobre todo los más activos: por ejemplo, un filtro
+        # de bots que solo corre en la variante nueva.
+        # (6)
+        peso = ritmo / ritmo.sum()
+        fuera = rng.choice(m.usuarios, int(m.usuarios * m.perdidos),
+                           replace=False, p=peso)
+        queda = np.ones(m.usuarios, dtype=bool)
+        queda[fuera] = False
+        return Grupo(visitas[queda], compras[queda], antes[queda])</code></pre>
+<ol class="code-key" style="counter-reset: ck 3">
+  <li>Probabilidades con media <code>tasa</code> y muy desparejas.</li>
+  <li>La historia sale del mismo gusto: por eso CUPED va a servir.</li>
+  <li>Los que más visitan tienen más chance de perderse: la pérdida no es al azar.</li>
+</ol>
+<pre data-lang="python"><code>    return Grupo(visitas, compras, antes)
+
+
+def simular(m: Mundo, semilla: int) -&gt; tuple[Grupo, Grupo]:
+    rng = np.random.default_rng(semilla)
+    return _grupo(m, False, rng), _grupo(m, True, rng)
+
+
+def por_usuario(g: Grupo) -&gt; np.ndarray:
+    return g.compras.sum(axis=1).astype(float)
+
+
+def por_dia(c: Grupo, t: Grupo) -&gt; list[float]:
+    """Compras por usuario, tratamiento menos control, día por día."""
+    return [float(t.compras[:, d].mean() - c.compras[:, d].mean())
+            for d in range(c.compras.shape[1])]</code></pre>
+<details class="solution file-full" data-toc="skip">
+  <summary>Ver exp/simulador.py completo, sin marcas, para copiar</summary>
+  <div class="solution-body">
+<pre data-lang="python" data-file="exp/simulador.py"><code>"""Una tienda de mentira con usuarios muy distintos entre sí.
+
+Los supuestos son de la guía, no de ninguna tienda real.
+"""
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass
+class Grupo:
+    visitas: np.ndarray   # usuarios x días
+    compras: np.ndarray   # usuarios x días
+    antes: np.ndarray     # compras de cada usuario antes del experimento
+
+
+@dataclass
+class Mundo:
+    usuarios: int = 20_000       # por grupo
+    dias: int = 14
+    tasa: float = 0.05           # probabilidad media de comprar en una visita
+    efecto: float = 0.0          # suma a la probabilidad, para siempre
+    novedad: float = 0.0         # suma extra el primer día
+    dias_novedad: float = 3.0    # cuánto tarda en apagarse
+    perdidos: float = 0.0        # fracción del tratamiento que no se registra
+
+
+def efecto_del_dia(m: Mundo, dia: int) -&gt; float:
+    return m.efecto + m.novedad * float(np.exp(-dia / m.dias_novedad))
+
+
+def _grupo(m: Mundo, tratado: bool, rng: np.random.Generator) -&gt; Grupo:
+    gusto = rng.beta(0.5, 0.5 / m.tasa - 0.5, size=m.usuarios)
+    ritmo = rng.gamma(1.0, 0.5, size=m.usuarios)   # visitas por día
+    antes = rng.binomial(rng.poisson(ritmo * 28), gusto)
+    visitas = rng.poisson(ritmo[:, None], size=(m.usuarios, m.dias))
+    compras = np.zeros_like(visitas)
+    for dia in range(m.dias):
+        extra = efecto_del_dia(m, dia) if tratado else 0.0
+        compras[:, dia] = rng.binomial(visitas[:, dia],
+                                       np.clip(gusto + extra, 0, 1))
+    if tratado and m.perdidos &gt; 0:
+        # Se pierden sobre todo los más activos: por ejemplo, un filtro
+        # de bots que solo corre en la variante nueva.
+        peso = ritmo / ritmo.sum()
+        fuera = rng.choice(m.usuarios, int(m.usuarios * m.perdidos),
+                           replace=False, p=peso)
+        queda = np.ones(m.usuarios, dtype=bool)
+        queda[fuera] = False
+        return Grupo(visitas[queda], compras[queda], antes[queda])
+    return Grupo(visitas, compras, antes)
+
+
+def simular(m: Mundo, semilla: int) -&gt; tuple[Grupo, Grupo]:
+    rng = np.random.default_rng(semilla)
+    return _grupo(m, False, rng), _grupo(m, True, rng)
+
+
+def por_usuario(g: Grupo) -&gt; np.ndarray:
+    return g.compras.sum(axis=1).astype(float)
+
+
+def por_dia(c: Grupo, t: Grupo) -&gt; list[float]:
+    """Compras por usuario, tratamiento menos control, día por día."""
+    return [float(t.compras[:, d].mean() - c.compras[:, d].mean())
+            for d in range(c.compras.shape[1])]</code></pre>
+  </div>
+</details>
+<div data-exercise="ml08-p-simulador"></div>
+<aside class="callout callout--try">
+  <p class="callout-label">Pruébalo ahora</p>
+<pre data-lang="bash"><code>uv run python -c "from exp.simulador import Mundo, efecto_del_dia; print(round(efecto_del_dia(Mundo(efecto=0.002, novedad=0.01), 0), 3))"</code></pre>
+  <p><code>0.012</code>.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 220" role="img" aria-labelledby="fml08nt fml08nd">
+<title id="fml08nt">El efecto novedad que simula la guía</title>
+<desc id="fml08nd">Una curva que empieza en 0.012 y baja hacia 0.002 en dos semanas.</desc>
+<defs><marker id="fml08na" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<path class="sim-axis" d="M60 20 V190 H740"/>
+<text class="dg-tiny" x="30" y="24" text-anchor="start">lift</text>
+<text class="dg-tiny" x="690" y="210" text-anchor="start">día</text>
+<polyline fill="none" style="stroke: var(--l-service); stroke-width: 2" points="60,34 108,71 156,97 204,116 252,130 300,139 348,146 396,151 444,155 492,158 540,159 588,161 636,162 684,162"/>
+<path class="dg-feedback" d="M60 164 H740"/>
+<text class="dg-tiny" x="600" y="156" text-anchor="start">efecto que queda: 0.002</text>
+<text class="dg-tiny" x="72" y="34" text-anchor="start">día 1: 0.002 + 0.010 = 0.012</text>
+</svg>
+</div>
+<figcaption><b>Figura ML08.9.</b> La curva que produce <code>efecto_del_dia</code> con efecto 0.002, novedad 0.010 y 3 días. Es la cuenta de la fórmula, sin ruido: lo medido va a saltar alrededor.</figcaption>
+</figure>
+<h3 id="paso-cuped">5. CUPED</h3>
+<div class="step-map" data-where="cuped">
+  <dl class="step-map-rows">
+    <div><dt>Entra</dt><dd>Compras durante y antes.</dd></div>
+    <div><dt>Sale</dt><dd>Compras ajustadas y θ.</dd></div>
+    <div><dt>Cambia</dt><dd>Menos varianza para la misma pregunta.</dd></div>
+    <div><dt>Concepto nuevo</dt><dd><a href="#ae-cuped">CUPED</a></dd></div>
+    <div><dt>Tiempo</dt><dd>15 min</dd></div>
+  </dl>
+</div>
+<p>θ y la media de X salen de los dos grupos juntos: si cada grupo usara los suyos, el ajuste podría mover la diferencia.</p>
+<div class="file-card" data-where="cuped">
+  <h4 class="file-card-path" id="archivo-exp-cuped-py">exp/cuped.py<span class="file-card-size">24 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>Ajusta la métrica con la historia.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>cli.py</code> y las pruebas.</dd></div>
+    <div><dt>Qué entra</dt><dd>Y y X por usuario.</dd></div>
+    <div><dt>Qué sale</dt><dd>Y ajustada.</dd></div>
+  </dl>
+</div>
+<div class="pseudo">
+  <p class="pseudo-label">En palabras, antes del código</p>
+  <ol>
+    <li>Calcular θ con todos.</li>
+    <li>Restar θ (X − media) a cada usuario.</li>
+    <li>Devolver los dos grupos ajustados.</li>
+  </ol>
+</div>
+<pre data-lang="python"><code>"""CUPED: restar lo que cada usuario iba a hacer igual."""
+import numpy as np
+
+
+def theta(y: np.ndarray, x: np.ndarray) -&gt; float:
+    """cov(x, y) / var(x), con los dos grupos juntos."""
+    # (1)
+    var = np.var(x, ddof=1)
+    if var == 0:
+        return 0.0
+    # (2)
+    return float(np.cov(x, y, ddof=1)[0, 1] / var)
+
+
+def ajustar(y: np.ndarray, x: np.ndarray, t: float,
+            media_x: float) -&gt; np.ndarray:
+    """x se mide antes de asignar; t y media_x salen de todos los usuarios."""
+    # (3)
+    return y - t * (x - media_x)</code></pre>
+<ol class="code-key">
+  <li>Si la historia no varía, no hay nada que restar y θ es 0.</li>
+  <li>La pendiente de Y sobre X.</li>
+  <li>El ajuste. El promedio de todos no cambia.</li>
+</ol>
+<pre data-lang="python"><code>def ajustar_grupos(yc, xc, yt, xt):
+    # (4)
+    y = np.concatenate([yc, yt])
+    x = np.concatenate([xc, xt])
+    t = theta(y, x)
+    media = float(x.mean())
+    return ajustar(yc, xc, t, media), ajustar(yt, xt, t, media), t</code></pre>
+<ol class="code-key" style="counter-reset: ck 3">
+  <li>Los dos grupos juntos.</li>
+</ol>
+<details class="solution file-full" data-toc="skip">
+  <summary>Ver exp/cuped.py completo, sin marcas, para copiar</summary>
+  <div class="solution-body">
+<pre data-lang="python" data-file="exp/cuped.py"><code>"""CUPED: restar lo que cada usuario iba a hacer igual."""
+import numpy as np
+
+
+def theta(y: np.ndarray, x: np.ndarray) -&gt; float:
+    """cov(x, y) / var(x), con los dos grupos juntos."""
+    var = np.var(x, ddof=1)
+    if var == 0:
+        return 0.0
+    return float(np.cov(x, y, ddof=1)[0, 1] / var)
+
+
+def ajustar(y: np.ndarray, x: np.ndarray, t: float,
+            media_x: float) -&gt; np.ndarray:
+    """x se mide antes de asignar; t y media_x salen de todos los usuarios."""
+    return y - t * (x - media_x)
+
+
+def ajustar_grupos(yc, xc, yt, xt):
+    y = np.concatenate([yc, yt])
+    x = np.concatenate([xc, xt])
+    t = theta(y, x)
+    media = float(x.mean())
+    return ajustar(yc, xc, t, media), ajustar(yt, xt, t, media), t</code></pre>
+  </div>
+</details>
+<div data-exercise="ml08-p-cuped"></div>
+<aside class="callout callout--try">
+  <p class="callout-label">Pruébalo ahora</p>
+<pre data-lang="bash"><code>uv run python -c "import numpy as np; from exp import cuped as c; x=np.array([1.,2,3,4]); print(c.ajustar(2*x, x, c.theta(2*x, x), x.mean()))"</code></pre>
+  <p><code>[5. 5. 5. 5.]</code>: la historia explicaba toda la variación.</p>
+</aside>
+<h3 id="paso-api">6. El servicio</h3>
+<div class="step-map" data-where="api sqlite curl">
+  <dl class="step-map-rows">
+    <div><dt>Entra</dt><dd>Pedidos de asignación y compras.</dd></div>
+    <div><dt>Sale</dt><dd>Un resumen con el SRM primero.</dd></div>
+    <div><dt>Cambia</dt><dd>El experimento existe fuera del simulador.</dd></div>
+    <div><dt>Concepto nuevo</dt><dd><a href="#endpoints">Los endpoints</a></dd></div>
+    <div><dt>Tiempo</dt><dd>35 min</dd></div>
+  </dl>
+</div>
+<p>La exposición se registra cuando se asigna, y la clave primaria hace que repetir no cuente. Las compras traen su <code>evento_id</code>: un reintento del cliente no infla la métrica.</p>
+<div class="file-card" data-where="api sqlite">
+  <h4 class="file-card-path" id="archivo-exp-almacen-py">exp/almacen.py<span class="file-card-size">49 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>Las dos tablas y sus consultas.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>api.py</code>.</dd></div>
+    <div><dt>Qué entra</dt><dd>Exposiciones y compras.</dd></div>
+    <div><dt>Qué sale</dt><dd>Compras por usuario.</dd></div>
+  </dl>
+</div>
+<div class="pseudo">
+  <p class="pseudo-label">En palabras, antes del código</p>
+  <ol>
+    <li>Crear las tablas si no existen.</li>
+    <li>Insertar ignorando lo repetido.</li>
+    <li>Contar por usuario expuesto, incluidos los de cero.</li>
+  </ol>
+</div>
+<pre data-lang="python"><code>"""SQLite: una exposición por usuario y cada compra una sola vez."""
+import sqlite3
+
+import numpy as np
+
+# (1)
+ESQUEMA = """
+CREATE TABLE IF NOT EXISTS exposiciones (
+  experimento TEXT NOT NULL,
+  usuario     TEXT NOT NULL,
+  variante    TEXT NOT NULL CHECK (variante IN ('control', 'tratamiento')),
+  PRIMARY KEY (experimento, usuario)
+);
+CREATE TABLE IF NOT EXISTS compras (
+  evento_id   TEXT PRIMARY KEY,
+  experimento TEXT NOT NULL,
+  usuario     TEXT NOT NULL
+);
+"""</code></pre>
+<ol class="code-key">
+  <li>Las claves primarias son las reglas.</li>
+</ol>
+<pre data-lang="python"><code>def abrir(ruta: str) -&gt; sqlite3.Connection:
+    con = sqlite3.connect(ruta, check_same_thread=False)
+    con.executescript(ESQUEMA)
+    return con
+
+
+# (2)
+def exponer(con, experimento: str, usuario: str, variante: str) -&gt; None:
+    with con:
+        con.execute("INSERT OR IGNORE INTO exposiciones VALUES (?, ?, ?)",
+                    (experimento, usuario, variante))
+
+
+def comprar(con, evento_id: str, experimento: str, usuario: str) -&gt; bool:
+    """Devuelve False si ese evento ya estaba."""
+    with con:
+        cur = con.execute("INSERT OR IGNORE INTO compras VALUES (?, ?, ?)",
+                          (evento_id, experimento, usuario))
+    # (3)
+    return cur.rowcount == 1</code></pre>
+<ol class="code-key" style="counter-reset: ck 1">
+  <li><code>INSERT OR IGNORE</code>: la segunda vez no hace nada.</li>
+  <li>0 filas significa que el evento ya estaba.</li>
+</ol>
+<pre data-lang="python"><code>def por_usuario(con, experimento: str, variante: str) -&gt; np.ndarray:
+    """Compras de cada usuario expuesto, también los que no compraron."""
+    filas = con.execute(
+        "SELECT COUNT(c.evento_id) FROM exposiciones e "
+        # (4)
+        "LEFT JOIN compras c ON c.experimento = e.experimento "
+        "                   AND c.usuario = e.usuario "
+        "WHERE e.experimento = ? AND e.variante = ? GROUP BY e.usuario",
+        (experimento, variante)).fetchall()
+    return np.array([f[0] for f in filas], dtype=float)</code></pre>
+<ol class="code-key" style="counter-reset: ck 3">
+  <li><code>LEFT JOIN</code>: quien no compró vale 0 y no desaparece del promedio.</li>
+</ol>
+<details class="solution file-full" data-toc="skip">
+  <summary>Ver exp/almacen.py completo, sin marcas, para copiar</summary>
+  <div class="solution-body">
+<pre data-lang="python" data-file="exp/almacen.py"><code>"""SQLite: una exposición por usuario y cada compra una sola vez."""
+import sqlite3
+
+import numpy as np
+
+ESQUEMA = """
+CREATE TABLE IF NOT EXISTS exposiciones (
+  experimento TEXT NOT NULL,
+  usuario     TEXT NOT NULL,
+  variante    TEXT NOT NULL CHECK (variante IN ('control', 'tratamiento')),
+  PRIMARY KEY (experimento, usuario)
+);
+CREATE TABLE IF NOT EXISTS compras (
+  evento_id   TEXT PRIMARY KEY,
+  experimento TEXT NOT NULL,
+  usuario     TEXT NOT NULL
+);
+"""
+
+
+def abrir(ruta: str) -&gt; sqlite3.Connection:
+    con = sqlite3.connect(ruta, check_same_thread=False)
+    con.executescript(ESQUEMA)
+    return con
+
+
+def exponer(con, experimento: str, usuario: str, variante: str) -&gt; None:
+    with con:
+        con.execute("INSERT OR IGNORE INTO exposiciones VALUES (?, ?, ?)",
+                    (experimento, usuario, variante))
+
+
+def comprar(con, evento_id: str, experimento: str, usuario: str) -&gt; bool:
+    """Devuelve False si ese evento ya estaba."""
+    with con:
+        cur = con.execute("INSERT OR IGNORE INTO compras VALUES (?, ?, ?)",
+                          (evento_id, experimento, usuario))
+    return cur.rowcount == 1
+
+
+def por_usuario(con, experimento: str, variante: str) -&gt; np.ndarray:
+    """Compras de cada usuario expuesto, también los que no compraron."""
+    filas = con.execute(
+        "SELECT COUNT(c.evento_id) FROM exposiciones e "
+        "LEFT JOIN compras c ON c.experimento = e.experimento "
+        "                   AND c.usuario = e.usuario "
+        "WHERE e.experimento = ? AND e.variante = ? GROUP BY e.usuario",
+        (experimento, variante)).fetchall()
+    return np.array([f[0] for f in filas], dtype=float)</code></pre>
+  </div>
+</details>
+<div class="file-card" data-where="api curl">
+  <h4 class="file-card-path" id="archivo-exp-api-py">exp/api.py<span class="file-card-size">56 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>Expone asignación, compras y resumen.</dd></div>
+    <div><dt>Quién lo usa</dt><dd>curl y las pruebas.</dd></div>
+    <div><dt>Qué entra</dt><dd>HTTP.</dd></div>
+    <div><dt>Qué sale</dt><dd>JSON.</dd></div>
+  </dl>
+</div>
+<div class="pseudo">
+  <p class="pseudo-label">En palabras, antes del código</p>
+  <ol>
+    <li>Asignar con el hash y registrar la exposición.</li>
+    <li>Guardar la compra una vez.</li>
+    <li>En el resumen, revisar el SRM y callar el resultado si falla.</li>
+  </ol>
+</div>
+<pre data-lang="python"><code>"""Asignar, registrar y resumir un experimento."""
+import os
+from dataclasses import asdict
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
+from exp import almacen
+from exp.asignacion import variante
+from exp.estadistica import UMBRAL_SRM, comparar, srm
+
+
+class Compra(BaseModel):
+    evento_id: str
+    usuario: str</code></pre>
+<pre data-lang="python"><code>def crear_app(ruta: str, trafico: int = 1000) -&gt; FastAPI:
+    app = FastAPI(title="ML08: experimentos")
+    con = almacen.abrir(ruta)
+
+    @app.get("/salud")
+    def salud() -&gt; dict:
+        return {"ok": True}
+
+    @app.get("/experimentos/{experimento}/asignacion/{usuario}")
+    # (1)
+    def asignacion(experimento: str, usuario: str) -&gt; dict:
+        v = variante(usuario, experimento, trafico)
+        if v is not None:
+            almacen.exponer(con, experimento, usuario, v)
+        return {"usuario": usuario, "variante": v}
+
+    @app.post("/experimentos/{experimento}/compras", status_code=201)
+    # (2)
+    def compra(experimento: str, c: Compra) -&gt; dict:
+        nueva = almacen.comprar(con, c.evento_id, experimento, c.usuario)
+        return {"registrada": nueva}</code></pre>
+<ol class="code-key">
+  <li>Fuera del tráfico, la variante es <code>null</code>.</li>
+  <li>Responde 201 aunque el evento ya estuviera; el cuerpo lo dice.</li>
+</ol>
+<pre data-lang="python"><code>    @app.get("/experimentos/{experimento}/resumen")
+    def resumen(experimento: str) -&gt; dict:
+        c = almacen.por_usuario(con, experimento, "control")
+        t = almacen.por_usuario(con, experimento, "tratamiento")
+        # (3)
+        if len(c) &lt; 2 or len(t) &lt; 2:
+            raise HTTPException(409, "faltan usuarios en algún grupo")
+        chi2, p = srm(len(c), len(t))
+        base = {"usuarios": {"control": len(c), "tratamiento": len(t)},
+                "srm": {"chi2": chi2, "p": p}}
+        # (4)
+        if p &lt; UMBRAL_SRM:
+            # Con el reparto roto no se muestra ningún resultado.
+            return base | {"valido": False, "resultado": None}
+        return base | {"valido": True, "resultado": asdict(comparar(c, t))}
+
+    return app
+
+
+# (5)
+def app() -&gt; FastAPI:
+    return crear_app(os.environ.get("EXP_DB", "experimentos.db"))</code></pre>
+<ol class="code-key" style="counter-reset: ck 2">
+  <li>Con menos de dos usuarios no hay varianza que calcular.</li>
+  <li>El SRM bloquea: no hay número que alguien pueda copiar a una presentación.</li>
+  <li>La fábrica que usa uvicorn.</li>
+</ol>
+<details class="solution file-full" data-toc="skip">
+  <summary>Ver exp/api.py completo, sin marcas, para copiar</summary>
+  <div class="solution-body">
+<pre data-lang="python" data-file="exp/api.py"><code>"""Asignar, registrar y resumir un experimento."""
+import os
+from dataclasses import asdict
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
+from exp import almacen
+from exp.asignacion import variante
+from exp.estadistica import UMBRAL_SRM, comparar, srm
+
+
+class Compra(BaseModel):
+    evento_id: str
+    usuario: str
+
+
+def crear_app(ruta: str, trafico: int = 1000) -&gt; FastAPI:
+    app = FastAPI(title="ML08: experimentos")
+    con = almacen.abrir(ruta)
+
+    @app.get("/salud")
+    def salud() -&gt; dict:
+        return {"ok": True}
+
+    @app.get("/experimentos/{experimento}/asignacion/{usuario}")
+    def asignacion(experimento: str, usuario: str) -&gt; dict:
+        v = variante(usuario, experimento, trafico)
+        if v is not None:
+            almacen.exponer(con, experimento, usuario, v)
+        return {"usuario": usuario, "variante": v}
+
+    @app.post("/experimentos/{experimento}/compras", status_code=201)
+    def compra(experimento: str, c: Compra) -&gt; dict:
+        nueva = almacen.comprar(con, c.evento_id, experimento, c.usuario)
+        return {"registrada": nueva}
+
+    @app.get("/experimentos/{experimento}/resumen")
+    def resumen(experimento: str) -&gt; dict:
+        c = almacen.por_usuario(con, experimento, "control")
+        t = almacen.por_usuario(con, experimento, "tratamiento")
+        if len(c) &lt; 2 or len(t) &lt; 2:
+            raise HTTPException(409, "faltan usuarios en algún grupo")
+        chi2, p = srm(len(c), len(t))
+        base = {"usuarios": {"control": len(c), "tratamiento": len(t)},
+                "srm": {"chi2": chi2, "p": p}}
+        if p &lt; UMBRAL_SRM:
+            # Con el reparto roto no se muestra ningún resultado.
+            return base | {"valido": False, "resultado": None}
+        return base | {"valido": True, "resultado": asdict(comparar(c, t))}
+
+    return app
+
+
+def app() -&gt; FastAPI:
+    return crear_app(os.environ.get("EXP_DB", "experimentos.db"))</code></pre>
+  </div>
+</details>
+<div data-exercise="ml08-p-api"></div>
+<aside class="callout callout--try">
+  <p class="callout-label">Pruébalo ahora</p>
+<pre data-lang="bash"><code>uv run uvicorn exp.api:app --factory --host 127.0.0.1 --port 8000
+# en otra terminal
+for i in $(seq 1 100); do curl -s http://127.0.0.1:8000/experimentos/x/asignacion/u$i; echo; done
+curl -s http://127.0.0.1:8000/experimentos/x/resumen</code></pre>
+  <p>Cien líneas con <code>control</code> o <code>tratamiento</code>, y después un resumen con los dos tamaños, el SRM y el resultado. Sin compras, la diferencia es 0 y el valor p es 1.</p>
+</aside>
+<aside class="callout callout--done">
+  <p class="callout-label">Qué ya funciona</p>
+  <ul>
+    <li>Una tienda que puedes romper.</li>
+    <li>CUPED.</li>
+    <li>El servicio con su resumen.</li>
+  </ul>
+  <p>Compruébalo de una vez:</p>
+<pre data-lang="bash"><code>curl -s http://127.0.0.1:8000/salud</code></pre>
+  <p><code>{"ok":true}</code>.</p>
+</aside>
+<aside class="hito" id="hito-3" data-toc="skip" aria-labelledby="hito-3-t">
+  <p class="hito-num">Hito 3 de 3, unos 100 min</p>
+  <p class="hito-title" id="hito-3-t">Evaluar sin lanzar</p>
+  <p>El estimador, los datos reales y la comparación con lo medido.</p>
+  <ol class="hito-steps">
+    <li><a href="#paso-ips">7. IPS y SNIPS</a></li>
+    <li><a href="#paso-obd">8. Los datos y las políticas</a></li>
+    <li><a href="#paso-evaluar">9. La evaluación</a></li>
+  </ol>
+</aside>
+<h3 id="paso-ips">7. IPS y SNIPS</h3>
+<div class="step-map" data-where="ips">
+  <dl class="step-map-rows">
+    <div><dt>Entra</dt><dd>Recompensas, probabilidades nuevas y propensiones.</dd></div>
+    <div><dt>Sale</dt><dd>La estimación, su intervalo y tres diagnósticos.</dd></div>
+    <div><dt>Cambia</dt><dd>Puedes preguntar por una política que no se lanzó.</dd></div>
+    <div><dt>Concepto nuevo</dt><dd><a href="#ae-ips">IPS</a></dd></div>
+    <div><dt>Tiempo</dt><dd>30 min</dd></div>
+  </dl>
+</div>
+<p>Un estimador sin diagnósticos es peligroso. Junto al número salen el peso máximo, la muestra efectiva y cuántas filas pesan algo.</p>
+<div class="file-card" data-where="ips">
+  <h4 class="file-card-path" id="archivo-exp-ips-py">exp/ips.py<span class="file-card-size">54 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>Estima políticas.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>evaluar.py</code>, <code>fallas.py</code> y las pruebas.</dd></div>
+    <div><dt>Qué entra</dt><dd>Tres arreglos.</dd></div>
+    <div><dt>Qué sale</dt><dd>Una <code>Estimacion</code>.</dd></div>
+  </dl>
+</div>
+<div class="pseudo">
+  <p class="pseudo-label">En palabras, antes del código</p>
+  <ol>
+    <li>Calcular los pesos, con tope opcional.</li>
+    <li>IPS: el promedio de peso por recompensa.</li>
+    <li>SNIPS: lo mismo dividido por la suma de pesos.</li>
+    <li>Repetir SNIPS con remuestras para el intervalo.</li>
+  </ol>
+</div>
+<pre data-lang="python"><code>"""IPS y SNIPS: estimar una política con los registros de otra."""
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass
+# (1)
+class Estimacion:
+    ips: float
+    snips: float
+    bajo: float           # intervalo del 95 % de SNIPS, por bootstrap
+    alto: float
+    peso_maximo: float
+    muestra_efectiva: float
+    filas_utiles: int</code></pre>
+<ol class="code-key">
+  <li>El número y lo que dice cuánto creerle.</li>
+</ol>
+<pre data-lang="python"><code>def pesos(prob_nueva: np.ndarray, propension: np.ndarray,
+          tope: float | None = None) -&gt; np.ndarray:
+    # (2)
+    if np.any(propension &lt;= 0):
+        raise ValueError("hay propensiones en cero o negativas")
+    w = prob_nueva / propension
+    return w if tope is None else np.minimum(w, tope)
+
+
+def ips(recompensa: np.ndarray, w: np.ndarray) -&gt; float:
+    return float(np.mean(w * recompensa))
+
+
+# (3)
+def snips(recompensa: np.ndarray, w: np.ndarray) -&gt; float:
+    total = w.sum()
+    return float(np.dot(w, recompensa) / total) if total &gt; 0 else 0.0</code></pre>
+<ol class="code-key" style="counter-reset: ck 1">
+  <li>Una propensión en cero es un error de registro: se corta.</li>
+  <li>Si ninguna fila pesa, devuelve 0; <code>filas_utiles</code> lo delata.</li>
+</ol>
+<pre data-lang="python"><code># (4)
+def muestra_efectiva(w: np.ndarray) -&gt; float:
+    """(suma de pesos)^2 / suma de cuadrados."""
+    cuadrados = float(np.sum(w**2))
+    return float(w.sum()) ** 2 / cuadrados if cuadrados &gt; 0 else 0.0
+
+
+def estimar(recompensa: np.ndarray, prob_nueva: np.ndarray,
+            propension: np.ndarray, tope: float | None = None,
+            remuestras: int = 1000, semilla: int = 0) -&gt; Estimacion:
+    w = pesos(prob_nueva, propension, tope)
+    rng = np.random.default_rng(semilla)
+    n = len(w)
+    valores = []
+    # (5)
+    for _ in range(remuestras):
+        i = rng.integers(0, n, n)
+        valores.append(snips(recompensa[i], w[i]))
+    bajo, alto = np.percentile(valores, [2.5, 97.5])
+    return Estimacion(ips(recompensa, w), snips(recompensa, w),
+                      float(bajo), float(alto), float(w.max()),
+                      muestra_efectiva(w), int(np.count_nonzero(w)))</code></pre>
+<ol class="code-key" style="counter-reset: ck 3">
+  <li>(Σw)² / Σw².</li>
+  <li>Bootstrap de filas, como en ML01.</li>
+</ol>
+<details class="solution file-full" data-toc="skip">
+  <summary>Ver exp/ips.py completo, sin marcas, para copiar</summary>
+  <div class="solution-body">
+<pre data-lang="python" data-file="exp/ips.py"><code>"""IPS y SNIPS: estimar una política con los registros de otra."""
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass
+class Estimacion:
+    ips: float
+    snips: float
+    bajo: float           # intervalo del 95 % de SNIPS, por bootstrap
+    alto: float
+    peso_maximo: float
+    muestra_efectiva: float
+    filas_utiles: int
+
+
+def pesos(prob_nueva: np.ndarray, propension: np.ndarray,
+          tope: float | None = None) -&gt; np.ndarray:
+    if np.any(propension &lt;= 0):
+        raise ValueError("hay propensiones en cero o negativas")
+    w = prob_nueva / propension
+    return w if tope is None else np.minimum(w, tope)
+
+
+def ips(recompensa: np.ndarray, w: np.ndarray) -&gt; float:
+    return float(np.mean(w * recompensa))
+
+
+def snips(recompensa: np.ndarray, w: np.ndarray) -&gt; float:
+    total = w.sum()
+    return float(np.dot(w, recompensa) / total) if total &gt; 0 else 0.0
+
+
+def muestra_efectiva(w: np.ndarray) -&gt; float:
+    """(suma de pesos)^2 / suma de cuadrados."""
+    cuadrados = float(np.sum(w**2))
+    return float(w.sum()) ** 2 / cuadrados if cuadrados &gt; 0 else 0.0
+
+
+def estimar(recompensa: np.ndarray, prob_nueva: np.ndarray,
+            propension: np.ndarray, tope: float | None = None,
+            remuestras: int = 1000, semilla: int = 0) -&gt; Estimacion:
+    w = pesos(prob_nueva, propension, tope)
+    rng = np.random.default_rng(semilla)
+    n = len(w)
+    valores = []
+    for _ in range(remuestras):
+        i = rng.integers(0, n, n)
+        valores.append(snips(recompensa[i], w[i]))
+    bajo, alto = np.percentile(valores, [2.5, 97.5])
+    return Estimacion(ips(recompensa, w), snips(recompensa, w),
+                      float(bajo), float(alto), float(w.max()),
+                      muestra_efectiva(w), int(np.count_nonzero(w)))</code></pre>
+  </div>
+</details>
+<div data-exercise="ml08-p-ips"></div>
+<aside class="callout callout--try">
+  <p class="callout-label">Pruébalo ahora</p>
+<pre data-lang="bash"><code>uv run python -c "import numpy as np; from exp import ips; w=ips.pesos(np.array([1.,0,1,0]), np.array([.5,.5,.25,.25])); c=np.array([1.,0,0,1]); print(w, ips.ips(c,w), round(ips.snips(c,w),3))"</code></pre>
+  <p><code>[2. 0. 4. 0.] 0.5 0.333</code>.</p>
+</aside>
+<h3 id="paso-obd">8. Los datos y las políticas</h3>
+<div class="step-map" data-where="obd politicas">
+  <dl class="step-map-rows">
+    <div><dt>Entra</dt><dd>El repositorio zr-obp.</dd></div>
+    <div><dt>Sale</dt><dd>Un <code>Registro</code> con cuatro arreglos y dos políticas.</dd></div>
+    <div><dt>Cambia</dt><dd>Los registros son reales, con la propensión guardada al servir.</dd></div>
+    <div><dt>Concepto nuevo</dt><dd><a href="../modules/m49-experimentos.html#contrafactual">Open Bandit Dataset</a></dd></div>
+    <div><dt>Tiempo</dt><dd>25 min</dd></div>
+  </dl>
+</div>
+<p>Open Bandit Dataset son registros de recomendaciones de ZOZOTOWN con dos políticas, al azar (<code>random</code>) y Bernoulli Thompson sampling (<code>bts</code>), y la probabilidad con que se eligió cada ítem en la columna <code>propensity_score</code>. El <a href="https://github.com/st-tech/zr-obp/blob/master/obd/README.md">README de obd</a> describe las columnas. <span class="badge badge--doc">Documentado</span> El cargador del paquete obp usa por defecto una versión chica; el conjunto completo se descarga aparte, desde la página que enlaza el README. Si en tu clon no aparecen los CSV en <code>obd/</code>, ese README dice de dónde bajarlos. Lee su licencia antes de usarlo, y no subas los datos a tu repositorio.</p>
+<pre data-lang="bash"><code>git clone --depth 1 https://github.com/st-tech/zr-obp
+ls zr-obp/obd/random/all zr-obp/obd/bts/all</code></pre>
+<div class="file-card" data-where="obd politicas">
+  <h4 class="file-card-path" id="archivo-exp-obd-py">exp/obd.py<span class="file-card-size">42 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>Lee un CSV.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>evaluar.py</code>.</dd></div>
+    <div><dt>Qué entra</dt><dd>Un archivo de <code>obd/</code>.</dd></div>
+    <div><dt>Qué sale</dt><dd>Un <code>Registro</code> ordenado por tiempo.</dd></div>
+  </dl>
+</div>
+<div class="pseudo">
+  <p class="pseudo-label">En palabras, antes del código</p>
+  <ol>
+    <li>Leer todas las filas y ordenarlas por fecha.</li>
+    <li>Comprobar que están las columnas.</li>
+    <li>Guardar cada columna en un arreglo.</li>
+  </ol>
+</div>
+<pre data-lang="python"><code>"""Lee los CSV de Open Bandit Dataset y conserva cuatro columnas."""
+import csv
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+
+@dataclass
+# (1)
+class Registro:
+    item: np.ndarray
+    posicion: np.ndarray
+    clic: np.ndarray
+    propension: np.ndarray
+
+    def __len__(self) -&gt; int:
+        return len(self.item)
+
+    def tramo(self, desde: int, hasta: int) -&gt; "Registro":
+        return Registro(*(v[desde:hasta] for v in (
+            self.item, self.posicion, self.clic, self.propension)))</code></pre>
+<ol class="code-key">
+  <li>Cuatro columnas paralelas: la fila i de cada una es la misma impresión.</li>
+</ol>
+<pre data-lang="python"><code>def leer(ruta: Path) -&gt; Registro:
+    """Las filas salen ordenadas por timestamp."""
+    with open(ruta, newline="", encoding="utf-8") as f:
+        # (2)
+        filas = sorted(csv.DictReader(f), key=lambda r: r["timestamp"])
+    if not filas:
+        raise ValueError(f"{ruta} no tiene filas")
+    # (3)
+    faltan = {"item_id", "position", "click", "propensity_score"} - set(filas[0])
+    if faltan:
+        raise ValueError(f"a {ruta} le faltan las columnas {sorted(faltan)}")
+    return Registro(
+        np.array([int(r["item_id"]) for r in filas]),
+        np.array([int(r["position"]) for r in filas]),
+        np.array([float(r["click"]) for r in filas]),
+        np.array([float(r["propensity_score"]) for r in filas]),
+    )
+
+
+# (4)
+def ruta_de(carpeta: Path, politica: str, campana: str = "all") -&gt; Path:
+    return carpeta / politica / campana / f"{campana}.csv"</code></pre>
+<ol class="code-key" style="counter-reset: ck 1">
+  <li>El orden importa: la política popular se aprende con la primera mitad.</li>
+  <li>Sin propensión no hay IPS, y el error lo dice.</li>
+  <li>La forma de las carpetas del repositorio.</li>
+</ol>
+<details class="solution file-full" data-toc="skip">
+  <summary>Ver exp/obd.py completo, sin marcas, para copiar</summary>
+  <div class="solution-body">
+<pre data-lang="python" data-file="exp/obd.py"><code>"""Lee los CSV de Open Bandit Dataset y conserva cuatro columnas."""
+import csv
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+
+@dataclass
+class Registro:
+    item: np.ndarray
+    posicion: np.ndarray
+    clic: np.ndarray
+    propension: np.ndarray
+
+    def __len__(self) -&gt; int:
+        return len(self.item)
+
+    def tramo(self, desde: int, hasta: int) -&gt; "Registro":
+        return Registro(*(v[desde:hasta] for v in (
+            self.item, self.posicion, self.clic, self.propension)))
+
+
+def leer(ruta: Path) -&gt; Registro:
+    """Las filas salen ordenadas por timestamp."""
+    with open(ruta, newline="", encoding="utf-8") as f:
+        filas = sorted(csv.DictReader(f), key=lambda r: r["timestamp"])
+    if not filas:
+        raise ValueError(f"{ruta} no tiene filas")
+    faltan = {"item_id", "position", "click", "propensity_score"} - set(filas[0])
+    if faltan:
+        raise ValueError(f"a {ruta} le faltan las columnas {sorted(faltan)}")
+    return Registro(
+        np.array([int(r["item_id"]) for r in filas]),
+        np.array([int(r["position"]) for r in filas]),
+        np.array([float(r["click"]) for r in filas]),
+        np.array([float(r["propensity_score"]) for r in filas]),
+    )
+
+
+def ruta_de(carpeta: Path, politica: str, campana: str = "all") -&gt; Path:
+    return carpeta / politica / campana / f"{campana}.csv"</code></pre>
+  </div>
+</details>
+<div class="file-card" data-where="politicas">
+  <h4 class="file-card-path" id="archivo-exp-politicas-py">exp/politicas.py<span class="file-card-size">23 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>Define las políticas a evaluar.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>evaluar.py</code>.</dd></div>
+    <div><dt>Qué entra</dt><dd>Un registro.</dd></div>
+    <div><dt>Qué sale</dt><dd>Probabilidad nueva por fila.</dd></div>
+  </dl>
+</div>
+<div class="pseudo">
+  <p class="pseudo-label">En palabras, antes del código</p>
+  <ol>
+    <li>Elegir el ítem con mejor CTR suavizado.</li>
+    <li>Para cada fila, decir con qué probabilidad la política nueva habría mostrado lo mismo.</li>
+  </ol>
+</div>
+<pre data-lang="python"><code>"""Las dos políticas que se evalúan sin lanzarlas."""
+import numpy as np
+
+from exp.obd import Registro
+
+
+# (1)
+def mas_popular(r: Registro, suavizado: float = 100.0) -&gt; int:
+    """El ítem con mejor CTR suavizado hacia la media: la línea base de ML01."""
+    n_items = int(r.item.max()) + 1
+    vistas = np.bincount(r.item, minlength=n_items)
+    clics = np.bincount(r.item, weights=r.clic, minlength=n_items)
+    media = r.clic.mean()
+    # (2)
+    nota = (clics + suavizado * media) / (vistas + suavizado)
+    nota[vistas == 0] = -1.0
+    return int(np.argmax(nota))
+
+
+# (3)
+def prob_uniforme(r: Registro, n_items: int) -&gt; np.ndarray:
+    return np.full(len(r), 1 / n_items)</code></pre>
+<ol class="code-key">
+  <li>La línea base de la serie.</li>
+  <li>El suavizado evita que un ítem con una vista y un clic gane.</li>
+  <li>Al azar: 1 / número de ítems en todas las filas.</li>
+</ol>
+<pre data-lang="python"><code># (4)
+def prob_fija(r: Registro, item: int) -&gt; np.ndarray:
+    return (r.item == item).astype(float)</code></pre>
+<ol class="code-key" style="counter-reset: ck 3">
+  <li>Siempre el mismo ítem: 1 si coincide, 0 si no.</li>
+</ol>
+<details class="solution file-full" data-toc="skip">
+  <summary>Ver exp/politicas.py completo, sin marcas, para copiar</summary>
+  <div class="solution-body">
+<pre data-lang="python" data-file="exp/politicas.py"><code>"""Las dos políticas que se evalúan sin lanzarlas."""
+import numpy as np
+
+from exp.obd import Registro
+
+
+def mas_popular(r: Registro, suavizado: float = 100.0) -&gt; int:
+    """El ítem con mejor CTR suavizado hacia la media: la línea base de ML01."""
+    n_items = int(r.item.max()) + 1
+    vistas = np.bincount(r.item, minlength=n_items)
+    clics = np.bincount(r.item, weights=r.clic, minlength=n_items)
+    media = r.clic.mean()
+    nota = (clics + suavizado * media) / (vistas + suavizado)
+    nota[vistas == 0] = -1.0
+    return int(np.argmax(nota))
+
+
+def prob_uniforme(r: Registro, n_items: int) -&gt; np.ndarray:
+    return np.full(len(r), 1 / n_items)
+
+
+def prob_fija(r: Registro, item: int) -&gt; np.ndarray:
+    return (r.item == item).astype(float)</code></pre>
+  </div>
+</details>
+<div data-exercise="ml08-p-obd"></div>
+<aside class="callout callout--try">
+  <p class="callout-label">Pruébalo ahora</p>
+<pre data-lang="bash"><code>uv run python -c "from pathlib import Path; from exp import obd; r=obd.leer(obd.ruta_de(Path('zr-obp/obd'), 'bts')); print(len(r), r.propension.min(), r.propension.max())"</code></pre>
+  <p>Tres números: las filas y el rango de las propensiones. Todas tienen que ser mayores que 0. Anótalos.</p>
+</aside>
+<h3 id="paso-evaluar">9. La evaluación y los comandos</h3>
+<div class="step-map" data-where="evaluar">
+  <dl class="step-map-rows">
+    <div><dt>Entra</dt><dd>Los dos registros.</dd></div>
+    <div><dt>Sale</dt><dd>Estimado contra medido, para dos políticas.</dd></div>
+    <div><dt>Cambia</dt><dd>Sabes cuánto acierta IPS con estos datos.</dd></div>
+    <div><dt>Concepto nuevo</dt><dd><a href="#ae-ips">Muestra efectiva</a></dd></div>
+    <div><dt>Tiempo</dt><dd>45 min</dd></div>
+  </dl>
+</div>
+<p>La trampa de la evaluación contrafactual es que casi nunca hay con qué comparar. Aquí sí: se estima desde el registro <code>bts</code> y se mide en el registro al azar, donde cada ítem tuvo la misma probabilidad.</p>
+<div class="file-card" data-where="evaluar">
+  <h4 class="file-card-path" id="archivo-exp-evaluar-py">exp/evaluar.py<span class="file-card-size">37 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>Arma las dos preguntas.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>cli.py</code>.</dd></div>
+    <div><dt>Qué entra</dt><dd>La carpeta <code>obd/</code>.</dd></div>
+    <div><dt>Qué sale</dt><dd>Dos filas estimado/medido.</dd></div>
+  </dl>
+</div>
+<div class="pseudo">
+  <p class="pseudo-label">En palabras, antes del código</p>
+  <ol>
+    <li>Leer los dos registros.</li>
+    <li>Elegir lo popular con la primera mitad del registro al azar.</li>
+    <li>Estimar las dos políticas desde bts.</li>
+    <li>Medirlas en el registro al azar.</li>
+  </ol>
+</div>
+<pre data-lang="python"><code>"""Dos preguntas con respuesta conocida, para ver cuánto acierta IPS."""
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from exp import ips, obd, politicas
+
+
+@dataclass
+class Fila:
+    politica: str
+    estimado: ips.Estimacion
+    medido: float          # lo que pasó de verdad en el registro al azar
+    medido_filas: int</code></pre>
+<pre data-lang="python"><code>def evaluar(carpeta: Path, campana: str = "all",
+            tope: float | None = None) -&gt; tuple[list[Fila], int]:
+    # (1)
+    azar = obd.leer(obd.ruta_de(carpeta, "random", campana))
+    bts = obd.leer(obd.ruta_de(carpeta, "bts", campana))
+    n_items = int(max(azar.item.max(), bts.item.max())) + 1
+    mitad = len(azar) // 2
+    # (2)
+    antes, despues = azar.tramo(0, mitad), azar.tramo(mitad, len(azar))
+    popular = politicas.mas_popular(antes)
+
+    # (3)
+    uniforme = ips.estimar(bts.clic, politicas.prob_uniforme(bts, n_items),
+                           bts.propension, tope)
+    fija = ips.estimar(bts.clic, politicas.prob_fija(bts, popular),
+                       bts.propension, tope)
+    # (4)
+    del_popular = despues.clic[despues.item == popular]
+    return [
+        Fila("al azar", uniforme, float(azar.clic.mean()), len(azar)),
+        Fila(f"siempre el ítem {popular}", fija,
+             float(np.mean(del_popular)) if len(del_popular) else float("nan"),
+             len(del_popular)),
+    ], len(bts)</code></pre>
+<ol class="code-key">
+  <li>La verdad y la fuente.</li>
+  <li>El pasado elige y el futuro mide, como en la serie.</li>
+  <li>Primera pregunta: ¿cuánto habría dado mostrar al azar?</li>
+  <li>Segunda: solo las filas de la segunda mitad que mostraron ese ítem.</li>
+</ol>
+<details class="solution file-full" data-toc="skip">
+  <summary>Ver exp/evaluar.py completo, sin marcas, para copiar</summary>
+  <div class="solution-body">
+<pre data-lang="python" data-file="exp/evaluar.py"><code>"""Dos preguntas con respuesta conocida, para ver cuánto acierta IPS."""
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from exp import ips, obd, politicas
+
+
+@dataclass
+class Fila:
+    politica: str
+    estimado: ips.Estimacion
+    medido: float          # lo que pasó de verdad en el registro al azar
+    medido_filas: int
+
+
+def evaluar(carpeta: Path, campana: str = "all",
+            tope: float | None = None) -&gt; tuple[list[Fila], int]:
+    azar = obd.leer(obd.ruta_de(carpeta, "random", campana))
+    bts = obd.leer(obd.ruta_de(carpeta, "bts", campana))
+    n_items = int(max(azar.item.max(), bts.item.max())) + 1
+    mitad = len(azar) // 2
+    antes, despues = azar.tramo(0, mitad), azar.tramo(mitad, len(azar))
+    popular = politicas.mas_popular(antes)
+
+    uniforme = ips.estimar(bts.clic, politicas.prob_uniforme(bts, n_items),
+                           bts.propension, tope)
+    fija = ips.estimar(bts.clic, politicas.prob_fija(bts, popular),
+                       bts.propension, tope)
+    del_popular = despues.clic[despues.item == popular]
+    return [
+        Fila("al azar", uniforme, float(azar.clic.mean()), len(azar)),
+        Fila(f"siempre el ítem {popular}", fija,
+             float(np.mean(del_popular)) if len(del_popular) else float("nan"),
+             len(del_popular)),
+    ], len(bts)</code></pre>
+  </div>
+</details>
+<div class="file-card" data-where="evaluar terminal">
+  <h4 class="file-card-path" id="archivo-exp-cli-py">exp/cli.py<span class="file-card-size">74 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>Los tres comandos.</dd></div>
+    <div><dt>Quién lo usa</dt><dd>Tu terminal.</dd></div>
+    <div><dt>Qué entra</dt><dd>Argumentos.</dd></div>
+    <div><dt>Qué sale</dt><dd>Texto.</dd></div>
+  </dl>
+</div>
+<div class="pseudo">
+  <p class="pseudo-label">En palabras, antes del código</p>
+  <ol>
+    <li>potencia: imprimir las dos cuentas.</li>
+    <li>ab: simular, revisar SRM, comparar con y sin CUPED y la curva por día.</li>
+    <li>obd: imprimir estimado y medido.</li>
+  </ol>
+</div>
+<pre data-lang="python"><code>"""exp potencia | ab | obd"""
+import argparse
+from pathlib import Path
+
+from exp import cuped, evaluar, potencia
+from exp.estadistica import comparar, srm
+from exp.simulador import Mundo, por_dia, por_usuario, simular
+
+
+# (1)
+def _potencia(a) -&gt; None:
+    var = a.p * (1 - a.p)
+    n = potencia.n_proporciones(a.p, a.delta)
+    print(f"regla 16 sigma2/delta2 : {potencia.regla_16(var, a.delta):,.0f}")
+    print(f"dos proporciones       : {n:,}")
+    print(f"potencia con ese n     : {potencia.potencia_de(n, a.p, a.delta):.3f}")
+
+
+def _linea(nombre: str, d) -&gt; None:
+    print(f"{nombre:&lt;8} diferencia {d.diferencia:+.4f}  "
+          f"IC95 [{d.bajo:+.4f}, {d.alto:+.4f}]  p = {d.p:.4f}")</code></pre>
+<ol class="code-key">
+  <li>El paso 2 en un comando.</li>
+</ol>
+<pre data-lang="python"><code># (2)
+def _ab(a) -&gt; None:
+    m = Mundo(usuarios=a.usuarios, dias=a.dias, efecto=a.efecto,
+              novedad=a.novedad, perdidos=a.perdidos)
+    c, t = simular(m, a.semilla)
+    chi2, p = srm(len(c.antes), len(t.antes))
+    print(f"SRM: {len(c.antes)} contra {len(t.antes)}, chi2 = {chi2:.2f}, "
+          f"p = {p:.2g}")
+    yc, yt = por_usuario(c), por_usuario(t)
+    _linea("simple", comparar(yc, yt))
+    ac, at, th = cuped.ajustar_grupos(yc, c.antes.astype(float),
+                                      yt, t.antes.astype(float))
+    _linea("CUPED", comparar(ac, at))
+    print(f"theta = {th:.3f}")
+    for dia, d in enumerate(por_dia(c, t), 1):
+        print(f"día {dia:&gt;2}: {d:+.4f}")</code></pre>
+<ol class="code-key" style="counter-reset: ck 1">
+  <li>El orden de lectura: SRM, diferencia, CUPED, días.</li>
+</ol>
+<pre data-lang="python"><code># (3)
+def _obd(a) -&gt; None:
+    filas, n = evaluar.evaluar(Path(a.carpeta), a.campana, a.tope)
+    print(f"registro de la política BTS: {n:,} filas")
+    for f in filas:
+        e = f.estimado
+        print(f"\npolítica: {f.politica}")
+        print(f"  IPS    {e.ips:.5f}")
+        print(f"  SNIPS  {e.snips:.5f}  IC95 [{e.bajo:.5f}, {e.alto:.5f}]")
+        print(f"  medido {f.medido:.5f}  ({f.medido_filas:,} filas al azar)")
+        print(f"  peso máximo {e.peso_maximo:.1f}, muestra efectiva "
+              f"{e.muestra_efectiva:,.0f}, filas útiles {e.filas_utiles:,}")</code></pre>
+<ol class="code-key" style="counter-reset: ck 2">
+  <li>Cada política con sus diagnósticos.</li>
+</ol>
+<pre data-lang="python"><code># (4)
+def main(argv: list[str] | None = None) -&gt; None:
+    ap = argparse.ArgumentParser(prog="exp")
+    sub = ap.add_subparsers(required=True)
+    p = sub.add_parser("potencia")
+    p.add_argument("--p", type=float, default=0.05)
+    p.add_argument("--delta", type=float, default=0.001)
+    p.set_defaults(fn=_potencia)
+    s = sub.add_parser("ab")
+    s.add_argument("--usuarios", type=int, default=20_000)
+    s.add_argument("--dias", type=int, default=14)
+    s.add_argument("--efecto", type=float, default=0.002)
+    s.add_argument("--novedad", type=float, default=0.0)
+    s.add_argument("--perdidos", type=float, default=0.0)
+    s.add_argument("--semilla", type=int, default=1)
+    s.set_defaults(fn=_ab)
+    o = sub.add_parser("obd")
+    o.add_argument("carpeta", help="la carpeta obd/ del repositorio zr-obp")
+    o.add_argument("--campana", default="all", choices=["all", "men", "women"])
+    o.add_argument("--tope", type=float, default=None)
+    o.set_defaults(fn=_obd)
+    args = ap.parse_args(argv)
+    args.fn(args)</code></pre>
+<ol class="code-key" style="counter-reset: ck 3">
+  <li>Un subcomando por tarea.</li>
+</ol>
+<details class="solution file-full" data-toc="skip">
+  <summary>Ver exp/cli.py completo, sin marcas, para copiar</summary>
+  <div class="solution-body">
+<pre data-lang="python" data-file="exp/cli.py"><code>"""exp potencia | ab | obd"""
+import argparse
+from pathlib import Path
+
+from exp import cuped, evaluar, potencia
+from exp.estadistica import comparar, srm
+from exp.simulador import Mundo, por_dia, por_usuario, simular
+
+
+def _potencia(a) -&gt; None:
+    var = a.p * (1 - a.p)
+    n = potencia.n_proporciones(a.p, a.delta)
+    print(f"regla 16 sigma2/delta2 : {potencia.regla_16(var, a.delta):,.0f}")
+    print(f"dos proporciones       : {n:,}")
+    print(f"potencia con ese n     : {potencia.potencia_de(n, a.p, a.delta):.3f}")
+
+
+def _linea(nombre: str, d) -&gt; None:
+    print(f"{nombre:&lt;8} diferencia {d.diferencia:+.4f}  "
+          f"IC95 [{d.bajo:+.4f}, {d.alto:+.4f}]  p = {d.p:.4f}")
+
+
+def _ab(a) -&gt; None:
+    m = Mundo(usuarios=a.usuarios, dias=a.dias, efecto=a.efecto,
+              novedad=a.novedad, perdidos=a.perdidos)
+    c, t = simular(m, a.semilla)
+    chi2, p = srm(len(c.antes), len(t.antes))
+    print(f"SRM: {len(c.antes)} contra {len(t.antes)}, chi2 = {chi2:.2f}, "
+          f"p = {p:.2g}")
+    yc, yt = por_usuario(c), por_usuario(t)
+    _linea("simple", comparar(yc, yt))
+    ac, at, th = cuped.ajustar_grupos(yc, c.antes.astype(float),
+                                      yt, t.antes.astype(float))
+    _linea("CUPED", comparar(ac, at))
+    print(f"theta = {th:.3f}")
+    for dia, d in enumerate(por_dia(c, t), 1):
+        print(f"día {dia:&gt;2}: {d:+.4f}")
+
+
+def _obd(a) -&gt; None:
+    filas, n = evaluar.evaluar(Path(a.carpeta), a.campana, a.tope)
+    print(f"registro de la política BTS: {n:,} filas")
+    for f in filas:
+        e = f.estimado
+        print(f"\npolítica: {f.politica}")
+        print(f"  IPS    {e.ips:.5f}")
+        print(f"  SNIPS  {e.snips:.5f}  IC95 [{e.bajo:.5f}, {e.alto:.5f}]")
+        print(f"  medido {f.medido:.5f}  ({f.medido_filas:,} filas al azar)")
+        print(f"  peso máximo {e.peso_maximo:.1f}, muestra efectiva "
+              f"{e.muestra_efectiva:,.0f}, filas útiles {e.filas_utiles:,}")
+
+
+def main(argv: list[str] | None = None) -&gt; None:
+    ap = argparse.ArgumentParser(prog="exp")
+    sub = ap.add_subparsers(required=True)
+    p = sub.add_parser("potencia")
+    p.add_argument("--p", type=float, default=0.05)
+    p.add_argument("--delta", type=float, default=0.001)
+    p.set_defaults(fn=_potencia)
+    s = sub.add_parser("ab")
+    s.add_argument("--usuarios", type=int, default=20_000)
+    s.add_argument("--dias", type=int, default=14)
+    s.add_argument("--efecto", type=float, default=0.002)
+    s.add_argument("--novedad", type=float, default=0.0)
+    s.add_argument("--perdidos", type=float, default=0.0)
+    s.add_argument("--semilla", type=int, default=1)
+    s.set_defaults(fn=_ab)
+    o = sub.add_parser("obd")
+    o.add_argument("carpeta", help="la carpeta obd/ del repositorio zr-obp")
+    o.add_argument("--campana", default="all", choices=["all", "men", "women"])
+    o.add_argument("--tope", type=float, default=None)
+    o.set_defaults(fn=_obd)
+    args = ap.parse_args(argv)
+    args.fn(args)</code></pre>
+  </div>
+</details>
+<div data-exercise="ml08-p-evaluar"></div>
+<aside class="callout callout--try">
+  <p class="callout-label">Pruébalo ahora</p>
+<pre data-lang="bash"><code>uv run exp potencia
+uv run exp ab --novedad 0.01
+uv run exp obd zr-obp/obd</code></pre>
+  <p>Tres salidas. En la última, compara cada SNIPS y su intervalo con la línea <code>medido</code>, y mira la muestra efectiva. No hay un resultado correcto escrito aquí: con pocos clics el intervalo puede ser ancho.</p>
+</aside>
+<aside class="callout callout--done">
+  <p class="callout-label">Qué ya funciona</p>
+  <ul>
+    <li>IPS y SNIPS con diagnósticos.</li>
+    <li>Una comparación contra lo medido.</li>
+    <li>Los tres comandos.</li>
+  </ul>
+  <p>Compruébalo de una vez:</p>
+<pre data-lang="bash"><code>uv run exp --help</code></pre>
+  <p>La lista con <code>potencia</code>, <code>ab</code> y <code>obd</code>.</p>
+</aside>
+<h2 id="viaje">El viaje de un dato</h2>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 614" role="img" aria-labelledby="fml08qt fml08qd">
+<title id="fml08qt">Una compra, de la asignación al resumen</title>
+<desc id="fml08qd">El cliente pide la variante, la API registra la exposición, el cliente compra y reintenta, y el resumen revisa el SRM antes de comparar.</desc>
+<defs><marker id="fml08q-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="fml08q-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="fml08q-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="fml08q-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">cliente</text>
+<path class="dg-frame" d="M70.0 40 V604"/>
+<rect class="dg-box" x="165.5" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="227.5" y="29" text-anchor="middle" style="font-size:13.5px">api.py</text>
+<path class="dg-frame" d="M227.5 40 V604"/>
+<rect class="dg-box" x="323.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="385.0" y="29" text-anchor="middle" style="font-size:13.5px">asignacion</text>
+<path class="dg-frame" d="M385.0 40 V604"/>
+<rect class="dg-box" x="480.5" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="542.5" y="29" text-anchor="middle" style="font-size:13.5px">SQLite</text>
+<path class="dg-frame" d="M542.5 40 V604"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">estadistica</text>
+<path class="dg-frame" d="M700.0 40 V604"/>
+<path class="dg-edge" d="M73.0 72 L222.5 72" marker-end="url(#fml08q-a)"/>
+<rect x="83.35" y="55" width="130.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="148.75" y="66" text-anchor="middle">GET asignacion/ana</text>
+<path class="dg-edge" d="M230.5 106 L380.0 106" marker-end="url(#fml08q-a)"/>
+<rect x="230.95" y="89" width="150.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="306.25" y="100" text-anchor="middle">hash(experimento:ana)</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M382.0 140 L232.5 140" marker-end="url(#fml08q-r)"/>
+<rect x="230.95" y="123" width="150.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="306.25" y="134" text-anchor="middle">tratamiento o control</text>
+<path class="dg-edge" d="M230.5 174 L537.5 174" marker-end="url(#fml08q-a)"/>
+<rect x="289.9" y="157" width="190.2" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="168" text-anchor="middle">INSERT OR IGNORE exposición</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M224.5 208 L75.0 208" marker-end="url(#fml08q-r)"/>
+<rect x="99.85" y="191" width="97.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="148.75" y="202" text-anchor="middle">200, variante</text>
+<path class="dg-edge" d="M73.0 242 L222.5 242" marker-end="url(#fml08q-a)"/>
+<rect x="86.65" y="225" width="124.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="148.75" y="236" text-anchor="middle">POST compras, c-1</text>
+<path class="dg-edge" d="M230.5 276 L537.5 276" marker-end="url(#fml08q-a)"/>
+<rect x="303.1" y="259" width="163.79999999999998" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="270" text-anchor="middle">INSERT OR IGNORE compra</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M224.5 310 L75.0 310" marker-end="url(#fml08q-r)"/>
+<rect x="73.45" y="293" width="150.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="148.75" y="304" text-anchor="middle">201, registrada: true</text>
+<path class="dg-edge" d="M73.0 344 L222.5 344" marker-end="url(#fml08q-a)"/>
+<rect x="89.95" y="327" width="117.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="148.75" y="338" text-anchor="middle">reintento de c-1</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M224.5 378 L75.0 378" marker-end="url(#fml08q-r)"/>
+<rect x="70.15" y="361" width="157.2" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="148.75" y="372" text-anchor="middle">201, registrada: false</text>
+<path d="M20 410 H750" stroke="var(--fail)" stroke-width="1.2" stroke-dasharray="6 5"/>
+<rect x="235.0" y="399" width="300" height="22" rx="3" fill="var(--paper-sunk)"/>
+<text class="dg-small" x="385.0" y="414" text-anchor="middle" style="fill:var(--fail)">el día fijado</text>
+<path class="dg-edge" d="M73.0 446 L222.5 446" marker-end="url(#fml08q-a)"/>
+<rect x="106.45" y="429" width="84.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="148.75" y="440" text-anchor="middle">GET resumen</text>
+<path class="dg-edge" d="M230.5 480 L537.5 480" marker-end="url(#fml08q-a)"/>
+<rect x="316.3" y="463" width="137.39999999999998" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="474" text-anchor="middle">compras por usuario</text>
+<path class="dg-edge" d="M230.5 514 L695.0 514" marker-end="url(#fml08q-a)"/>
+<rect x="411.55" y="497" width="104.39999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="463.75" y="508" text-anchor="middle">srm y comparar</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M224.5 548 L75.0 548" marker-end="url(#fml08q-r)"/>
+<rect x="66.85000000000001" y="531" width="163.79999999999998" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="148.75" y="542" text-anchor="middle">200, válido y resultado</text>
+</svg>
+</div>
+<figcaption><b>Figura ML08.10.</b> El recorrido de una compra.</figcaption>
+</figure>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Paso</th><th>De → a</th><th>Qué viaja</th><th>Dónde queda</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>cliente → <code>api.py</code></td><td>experimento y usuario</td><td>la request</td></tr>
+<tr><td>2</td><td><code>api.py</code> → SQLite</td><td>la exposición</td><td>tabla <code>exposiciones</code></td></tr>
+<tr><td>3</td><td>cliente → <code>api.py</code> → SQLite</td><td>evento y usuario</td><td>tabla <code>compras</code></td></tr>
+<tr><td>4</td><td>SQLite → <code>estadistica.py</code></td><td>un número por usuario</td><td>en memoria, durante el resumen</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="decisiones">Decisiones guiadas</h2>
+<p>Ocho decisiones de diseño de esta guía.</p>
+<div data-exercise="ml08-ab"></div>
+<h2 id="comprueba">Cómo comprobar que funciona</h2>
+<h3 id="comprueba-pruebas">Las pruebas, con cuentas hechas a mano</h3>
+<div class="step-map" data-where="tests mirar">
+  <dl class="step-map-rows">
+    <div><dt>Entra</dt><dd>El código de los nueve pasos.</dd></div>
+    <div><dt>Sale</dt><dd>Diecisiete pruebas en verde.</dd></div>
+    <div><dt>Cambia</dt><dd>Cada cuenta queda fijada.</dd></div>
+    <div><dt>Concepto nuevo</dt><dd><a href="#ae-unidad">La unidad</a></dd></div>
+    <div><dt>Tiempo</dt><dd>30 min</dd></div>
+  </dl>
+</div>
+<p>Ninguna prueba necesita los datos descargados. Antes de correrlas falta un módulo, que usan una prueba y la falla 1:</p>
+<div class="file-card" data-where="mirar">
+  <h4 class="file-card-path" id="archivo-exp-mirar-py">exp/mirar.py<span class="file-card-size">21 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>Simula experimentos sin efecto.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>fallas.py</code> y las pruebas.</dd></div>
+    <div><dt>Qué entra</dt><dd>Miradas, repeticiones y tasa.</dd></div>
+    <div><dt>Qué sale</dt><dd>Dos fracciones de falsos ganadores.</dd></div>
+  </dl>
+</div>
+<div class="pseudo">
+  <p class="pseudo-label">En palabras, antes del código</p>
+  <ol>
+    <li>Simular conversiones acumuladas día por día.</li>
+    <li>Calcular z en cada mirada.</li>
+    <li>Contar quién cruzó alguna vez y quién cruza al final.</li>
+  </ol>
+</div>
+<pre data-lang="python"><code>"""Simulaciones A/A: no hay efecto, así que todo "ganador" es falso."""
+import numpy as np
+
+
+# (1)
+def _z(a: np.ndarray, b: np.ndarray, n: int) -&gt; np.ndarray:
+    p = (a + b) / (2 * n)
+    se = np.sqrt(2 * p * (1 - p) / n)
+    return np.abs(a - b) / n / np.where(se == 0, np.inf, se)
+
+
+def falsos_positivos(miradas: int, repeticiones: int, tasa: float,
+                     usuarios_por_mirada: int, semilla: int
+                     ) -&gt; tuple[float, float]:
+    """Fracción de A/A que cruzan z = 1.96: mirando siempre, y solo al final."""
+    rng = np.random.default_rng(semilla)
+    forma = (repeticiones, miradas)
+    # (2)
+    a = rng.binomial(usuarios_por_mirada, tasa, forma).cumsum(axis=1)
+    b = rng.binomial(usuarios_por_mirada, tasa, forma).cumsum(axis=1)
+    n = usuarios_por_mirada * np.arange(1, miradas + 1)
+    cruza = _z(a, b, n) &gt; 1.96
+    # (3)
+    return float(cruza.any(axis=1).mean()), float(cruza[:, -1].mean())</code></pre>
+<ol class="code-key">
+  <li>La diferencia de dos tasas dividida por su error.</li>
+  <li>Una fila por experimento y una columna por día, acumuladas.</li>
+  <li>"Alguna vez" incluye el último día: nunca puede ser menor.</li>
+</ol>
+<details class="solution file-full" data-toc="skip">
+  <summary>Ver exp/mirar.py completo, sin marcas, para copiar</summary>
+  <div class="solution-body">
+<pre data-lang="python" data-file="exp/mirar.py"><code>"""Simulaciones A/A: no hay efecto, así que todo "ganador" es falso."""
+import numpy as np
+
+
+def _z(a: np.ndarray, b: np.ndarray, n: int) -&gt; np.ndarray:
+    p = (a + b) / (2 * n)
+    se = np.sqrt(2 * p * (1 - p) / n)
+    return np.abs(a - b) / n / np.where(se == 0, np.inf, se)
+
+
+def falsos_positivos(miradas: int, repeticiones: int, tasa: float,
+                     usuarios_por_mirada: int, semilla: int
+                     ) -&gt; tuple[float, float]:
+    """Fracción de A/A que cruzan z = 1.96: mirando siempre, y solo al final."""
+    rng = np.random.default_rng(semilla)
+    forma = (repeticiones, miradas)
+    a = rng.binomial(usuarios_por_mirada, tasa, forma).cumsum(axis=1)
+    b = rng.binomial(usuarios_por_mirada, tasa, forma).cumsum(axis=1)
+    n = usuarios_por_mirada * np.arange(1, miradas + 1)
+    cruza = _z(a, b, n) &gt; 1.96
+    return float(cruza.any(axis=1).mean()), float(cruza[:, -1].mean())</code></pre>
+  </div>
+</details>
+<div class="file-card" data-where="tests">
+  <h4 class="file-card-path" id="archivo-tests-test-potencia-py">tests/test_potencia.py<span class="file-card-size">22 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>La regla, el costo de δ y la potencia.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>uv run pytest</code>.</dd></div>
+    <div><dt>Qué entra</dt><dd>Datos de juguete.</dd></div>
+    <div><dt>Qué sale</dt><dd>Cuatro pruebas.</dd></div>
+  </dl>
+</div>
+<pre data-lang="python" data-file="tests/test_potencia.py"><code>from exp import potencia
+
+
+def test_regla_16_del_modulo():
+    # 16 * 0.05 * 0.95 / 0.001^2 = 760 000
+    assert round(potencia.regla_16(0.0475, 0.001)) == 760_000
+
+
+def test_la_mitad_de_delta_cuesta_cuatro_veces():
+    assert potencia.regla_16(0.0475, 0.0005) == 4 * potencia.regla_16(0.0475, 0.001)
+
+
+def test_el_n_calculado_alcanza_la_potencia():
+    n = potencia.n_proporciones(0.05, 0.01)
+    assert potencia.potencia_de(n, 0.05, 0.01) &gt;= 0.8
+    assert potencia.potencia_de(n // 2, 0.05, 0.01) &lt; 0.8
+
+
+def test_sin_redondear_pide_un_poco_menos():
+    # 2 * (1.95996 + 0.84162)^2 = 15.70, menos que 16
+    assert potencia.n_medias(1.0, 1.0) == 16
+    assert potencia.n_medias(1.0, 0.1) == 1570</code></pre>
+<div class="file-card" data-where="tests">
+  <h4 class="file-card-path" id="archivo-tests-test-estadistica-py">tests/test_estadistica.py<span class="file-card-size">35 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>SRM, CUPED, método delta y asignación.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>uv run pytest</code>.</dd></div>
+    <div><dt>Qué entra</dt><dd>Datos de juguete.</dd></div>
+    <div><dt>Qué sale</dt><dd>Cuatro pruebas.</dd></div>
+  </dl>
+</div>
+<pre data-lang="python" data-file="tests/test_estadistica.py"><code>import numpy as np
+import pytest
+
+from exp import cuped
+from exp.asignacion import variante
+from exp.estadistica import ingenua_y_se, razon_y_se, srm
+
+
+def test_srm_del_modulo():
+    # 2 500^2 / 997 500 * 2 = 12.53
+    chi2, p = srm(1_000_000, 995_000)
+    assert chi2 == pytest.approx(12.53, abs=0.01)
+    assert p &lt; 0.001
+
+
+def test_cuped_quita_toda_la_varianza_si_la_historia_lo_explica():
+    x = np.array([1.0, 2, 3, 4])
+    y = 2 * x                      # theta = 2
+    t = cuped.theta(y, x)
+    assert t == pytest.approx(2)
+    assert cuped.ajustar(y, x, t, x.mean()).tolist() == [5, 5, 5, 5]
+
+
+def test_analizar_por_visita_promete_de_mas():
+    suma, veces = np.array([4, 0]), np.array([4, 4])
+    # resto = [2, -2], var = 8; 8 / (2 * 4^2) = 0.25; raíz = 0.5
+    assert razon_y_se(suma, veces) == (0.5, pytest.approx(0.5))
+    # sqrt(0.25 / 7) = 0.189
+    assert ingenua_y_se(suma, veces)[1] == pytest.approx(0.189, abs=0.001)
+
+
+def test_la_asignacion_es_estable_y_respeta_el_trafico():
+    assert variante("ana", "exp-1", 1000) == variante("ana", "exp-1", 1000)
+    assert variante("ana", "exp-1", 0) is None
+    assert variante("ana", "exp-1", 1000) in ("control", "tratamiento")</code></pre>
+<div class="file-card" data-where="tests">
+  <h4 class="file-card-path" id="archivo-tests-test-ips-py">tests/test_ips.py<span class="file-card-size">54 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>IPS, SNIPS, tope, lectura del CSV y miradas.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>uv run pytest</code>.</dd></div>
+    <div><dt>Qué entra</dt><dd>Datos de juguete.</dd></div>
+    <div><dt>Qué sale</dt><dd>Seis pruebas.</dd></div>
+  </dl>
+</div>
+<pre data-lang="python" data-file="tests/test_ips.py"><code>import numpy as np
+import pytest
+
+from exp import ips, politicas
+from exp.mirar import falsos_positivos
+from exp.obd import Registro, leer
+
+ITEM = np.array([0, 1, 0, 1])
+CLIC = np.array([1.0, 0, 0, 1])
+PROP = np.array([0.5, 0.5, 0.25, 0.25])
+NUEVA = (ITEM == 0).astype(float)     # siempre el ítem 0
+
+
+def test_ips_y_snips_a_mano():
+    w = ips.pesos(NUEVA, PROP)
+    assert w.tolist() == [2, 0, 4, 0]
+    assert ips.ips(CLIC, w) == 0.5                      # 2 / 4
+    assert ips.snips(CLIC, w) == pytest.approx(1 / 3)   # 2 / 6
+    assert ips.muestra_efectiva(w) == pytest.approx(1.8)  # 36 / 20
+
+
+def test_el_tope_recorta_el_peso():
+    w = ips.pesos(NUEVA, PROP, tope=3)
+    assert w.tolist() == [2, 0, 3, 0]
+    assert ips.snips(CLIC, w) == pytest.approx(0.4)     # 2 / 5
+
+
+def test_propension_cero_es_un_error():
+    with pytest.raises(ValueError):
+        ips.pesos(NUEVA, np.array([0.5, 0.5, 0.0, 0.5]))
+
+
+def test_lo_popular_suaviza_los_items_con_pocas_vistas():
+    # ítem 0: 80 de 100; ítem 1: 1 de 1; ítem 2: 0 de 100. Media = 81 / 201
+    item = np.array([0] * 100 + [1] + [2] * 100)
+    clic = np.array([1.0] * 80 + [0] * 20 + [1] + [0] * 100)
+    r = Registro(item, np.ones(201, dtype=int), clic, np.full(201, 0.5))
+    assert politicas.mas_popular(r, suavizado=0) == 1     # 1.00 contra 0.80
+    assert politicas.mas_popular(r, suavizado=10) == 0    # 0.76 contra 0.46
+
+
+def test_leer_ordena_por_tiempo_y_avisa_si_falta_una_columna(tmp_path):
+    f = tmp_path / "a.csv"
+    f.write_text("timestamp,item_id,position,click,propensity_score\n"
+                 "2,7,1,0,0.5\n1,3,2,1,0.25\n", encoding="utf-8")
+    assert leer(f).item.tolist() == [3, 7]
+    f.write_text("timestamp,item_id,position,click\n1,3,2,1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="propensity_score"):
+        leer(f)
+
+
+def test_mirar_mas_veces_nunca_baja_los_falsos():
+    cada_vez, al_final = falsos_positivos(14, 500, 0.05, 2000, semilla=1)
+    assert cada_vez &gt;= al_final</code></pre>
+<div class="file-card" data-where="tests">
+  <h4 class="file-card-path" id="archivo-tests-test-api-py">tests/test_api.py<span class="file-card-size">27 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>La compra repetida y el resumen.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>uv run pytest</code>.</dd></div>
+    <div><dt>Qué entra</dt><dd>Datos de juguete.</dd></div>
+    <div><dt>Qué sale</dt><dd>Tres pruebas.</dd></div>
+  </dl>
+</div>
+<pre data-lang="python" data-file="tests/test_api.py"><code>from fastapi.testclient import TestClient
+
+from exp.api import crear_app
+
+
+def test_una_compra_repetida_cuenta_una_vez(tmp_path):
+    api = TestClient(crear_app(str(tmp_path / "e.db")))
+    api.get("/experimentos/x/asignacion/ana")
+    cuerpo = {"evento_id": "c-1", "usuario": "ana"}
+    assert api.post("/experimentos/x/compras", json=cuerpo).json() == {
+        "registrada": True}
+    assert api.post("/experimentos/x/compras", json=cuerpo).json() == {
+        "registrada": False}
+
+
+def test_sin_usuarios_no_hay_resumen(tmp_path):
+    api = TestClient(crear_app(str(tmp_path / "e.db")))
+    assert api.get("/experimentos/x/resumen").status_code == 409
+
+
+def test_el_resumen_pone_el_srm_antes_que_el_resultado(tmp_path):
+    api = TestClient(crear_app(str(tmp_path / "e.db")))
+    for i in range(200):
+        api.get(f"/experimentos/x/asignacion/u{i}")
+    r = api.get("/experimentos/x/resumen").json()
+    assert sum(r["usuarios"].values()) == 200
+    assert r["valido"] == (r["srm"]["p"] &gt;= 0.001)</code></pre>
+<aside class="callout callout--try">
+  <p class="callout-label">Pruébalo ahora</p>
+<pre data-lang="bash"><code>uv run pytest -q</code></pre>
+  <p><code>17 passed</code>.</p>
+</aside>
+<aside class="callout callout--fail">
+  <p class="callout-label">Errores típicos</p>
+  <ul class="pj-errs">
+    <li><code>ModuleNotFoundError: No module named 'exp'</code>: corre <code>uv sync</code> en la carpeta del proyecto y usa <code>uv run</code>.</li>
+    <li><code>a zr-obp/obd/bts/all/all.csv le faltan las columnas ['propensity_score']</code>: abre la primera línea del CSV y mira cómo se llama la columna de probabilidad en tu copia; renómbrala en el encabezado.</li>
+  </ul>
+</aside>
+<h3 id="comprueba-fallas">Las cuatro fallas</h3>
+<div class="step-map" data-where="fallas">
+  <dl class="step-map-rows">
+    <div><dt>Entra</dt><dd>El paquete completo.</dd></div>
+    <div><dt>Sale</dt><dd>Cuatro maneras de equivocarte, vistas.</dd></div>
+    <div><dt>Cambia</dt><dd>Reconoces cada síntoma.</dd></div>
+    <div><dt>Concepto nuevo</dt><dd><a href="#ae-srm">SRM</a></dd></div>
+    <div><dt>Tiempo</dt><dd>40 min</dd></div>
+  </dl>
+</div>
+<div class="file-card" data-where="fallas">
+  <h4 class="file-card-path" id="archivo-fallas-py">fallas.py<span class="file-card-size">66 líneas</span></h4>
+  <dl class="file-card-rows">
+    <div><dt>Qué hace</dt><dd>Provoca las cuatro fallas.</dd></div>
+    <div><dt>Quién lo usa</dt><dd><code>uv run python fallas.py</code> más el nombre.</dd></div>
+    <div><dt>Qué entra</dt><dd>El nombre.</dd></div>
+    <div><dt>Qué sale</dt><dd>Líneas para comparar.</dd></div>
+  </dl>
+</div>
+<div class="pseudo">
+  <p class="pseudo-label">En palabras, antes del código</p>
+  <ol>
+    <li>mirar: comparar mirar cada día contra mirar al final.</li>
+    <li>srm: perder usuarios activos del tratamiento.</li>
+    <li>unidad: analizar por visita lo que se sorteó por usuario.</li>
+    <li>pesos: una propensión de 0.001.</li>
+  </ol>
+</div>
+<pre data-lang="python"><code>"""Las cuatro fallas: uv run python fallas.py mirar|srm|unidad|pesos"""
+import sys
+
+import numpy as np
+
+from exp import ips
+from exp.estadistica import (comparar_razon, ingenua_y_se, razon_y_se, srm,
+                             comparar)
+from exp.mirar import falsos_positivos
+from exp.simulador import Mundo, por_usuario, simular
+
+
+# (1)
+def mirar() -&gt; None:
+    cada_dia, al_final = falsos_positivos(14, 4000, 0.05, 2000, semilla=1)
+    print(f"A/A mirando cada día : {cada_dia:.1%} de falsos ganadores")
+    print(f"A/A mirando al final : {al_final:.1%}")</code></pre>
+<ol class="code-key">
+  <li>14 miradas, 4 000 experimentos sin efecto.</li>
+</ol>
+<pre data-lang="python"><code># (2)
+def roto() -&gt; None:
+    for perdidos in (0.0, 0.05):
+        c, t = simular(Mundo(perdidos=perdidos), semilla=1)
+        chi2, p = srm(len(c.antes), len(t.antes))
+        d = comparar(por_usuario(c), por_usuario(t))
+        print(f"perdidos {perdidos:.0%}: {len(c.antes)} contra {len(t.antes)},"
+              f" chi2 {chi2:.1f}, p {p:.2g}; diferencia {d.diferencia:+.4f}")
+
+
+# (3)
+def unidad(repeticiones: int = 200) -&gt; None:
+    mal = bien = 0
+    for semilla in range(repeticiones):
+        c, t = simular(Mundo(usuarios=2000), semilla)   # A/A
+        pares = [(g.compras.sum(axis=1), g.visitas.sum(axis=1)) for g in (c, t)]
+        mal += comparar_razon(*pares, se=ingenua_y_se).p &lt; 0.05
+        bien += comparar_razon(*pares, se=razon_y_se).p &lt; 0.05
+    print(f"por visita como si fueran personas: {mal / repeticiones:.1%}")
+    print(f"método delta por usuario          : {bien / repeticiones:.1%}")</code></pre>
+<ol class="code-key" style="counter-reset: ck 1">
+  <li>La misma semilla, sin pérdida y con 5&#8239;%.</li>
+  <li>200 experimentos sin efecto, analizados de dos formas.</li>
+</ol>
+<pre data-lang="python"><code># (4)
+def registro_sesgado(n: int, semilla: int):
+    """La política vieja casi nunca muestra el ítem 1."""
+    rng = np.random.default_rng(semilla)
+    prob = np.array([0.999, 0.001])
+    ctr = np.array([0.05, 0.08])
+    item = rng.choice(2, n, p=prob)
+    clic = (rng.random(n) &lt; ctr[item]).astype(float)
+    return item, clic, prob[item]
+
+
+# (5)
+def pesos() -&gt; None:
+    print("valor real de 'siempre el ítem 1': 0.08000")
+    for semilla in range(5):
+        item, clic, p = registro_sesgado(20_000, semilla)
+        nueva = (item == 1).astype(float)
+        for tope in (None, 100.0):
+            e = ips.estimar(clic, nueva, p, tope, remuestras=200)
+            print(f"semilla {semilla}, tope {tope}: IPS {e.ips:.4f}, "
+                  f"SNIPS {e.snips:.4f}, filas útiles {e.filas_utiles}, "
+                  f"peso máximo {e.peso_maximo:.0f}")</code></pre>
+<ol class="code-key" style="counter-reset: ck 3">
+  <li>El ítem 1 aparece una vez de cada mil.</li>
+  <li>Cinco semillas, con y sin tope.</li>
+</ol>
+<pre data-lang="python"><code># (6)
+FALLAS = {"mirar": mirar, "srm": roto, "unidad": unidad, "pesos": pesos}
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or sys.argv[1] not in FALLAS:
+        sys.exit(__doc__)
+    FALLAS[sys.argv[1]]()</code></pre>
+<ol class="code-key" style="counter-reset: ck 5">
+  <li>Un nombre por falla.</li>
+</ol>
+<details class="solution file-full" data-toc="skip">
+  <summary>Ver fallas.py completo, sin marcas, para copiar</summary>
+  <div class="solution-body">
+<pre data-lang="python" data-file="fallas.py"><code>"""Las cuatro fallas: uv run python fallas.py mirar|srm|unidad|pesos"""
+import sys
+
+import numpy as np
+
+from exp import ips
+from exp.estadistica import (comparar_razon, ingenua_y_se, razon_y_se, srm,
+                             comparar)
+from exp.mirar import falsos_positivos
+from exp.simulador import Mundo, por_usuario, simular
+
+
+def mirar() -&gt; None:
+    cada_dia, al_final = falsos_positivos(14, 4000, 0.05, 2000, semilla=1)
+    print(f"A/A mirando cada día : {cada_dia:.1%} de falsos ganadores")
+    print(f"A/A mirando al final : {al_final:.1%}")
+
+
+def roto() -&gt; None:
+    for perdidos in (0.0, 0.05):
+        c, t = simular(Mundo(perdidos=perdidos), semilla=1)
+        chi2, p = srm(len(c.antes), len(t.antes))
+        d = comparar(por_usuario(c), por_usuario(t))
+        print(f"perdidos {perdidos:.0%}: {len(c.antes)} contra {len(t.antes)},"
+              f" chi2 {chi2:.1f}, p {p:.2g}; diferencia {d.diferencia:+.4f}")
+
+
+def unidad(repeticiones: int = 200) -&gt; None:
+    mal = bien = 0
+    for semilla in range(repeticiones):
+        c, t = simular(Mundo(usuarios=2000), semilla)   # A/A
+        pares = [(g.compras.sum(axis=1), g.visitas.sum(axis=1)) for g in (c, t)]
+        mal += comparar_razon(*pares, se=ingenua_y_se).p &lt; 0.05
+        bien += comparar_razon(*pares, se=razon_y_se).p &lt; 0.05
+    print(f"por visita como si fueran personas: {mal / repeticiones:.1%}")
+    print(f"método delta por usuario          : {bien / repeticiones:.1%}")
+
+
+def registro_sesgado(n: int, semilla: int):
+    """La política vieja casi nunca muestra el ítem 1."""
+    rng = np.random.default_rng(semilla)
+    prob = np.array([0.999, 0.001])
+    ctr = np.array([0.05, 0.08])
+    item = rng.choice(2, n, p=prob)
+    clic = (rng.random(n) &lt; ctr[item]).astype(float)
+    return item, clic, prob[item]
+
+
+def pesos() -&gt; None:
+    print("valor real de 'siempre el ítem 1': 0.08000")
+    for semilla in range(5):
+        item, clic, p = registro_sesgado(20_000, semilla)
+        nueva = (item == 1).astype(float)
+        for tope in (None, 100.0):
+            e = ips.estimar(clic, nueva, p, tope, remuestras=200)
+            print(f"semilla {semilla}, tope {tope}: IPS {e.ips:.4f}, "
+                  f"SNIPS {e.snips:.4f}, filas útiles {e.filas_utiles}, "
+                  f"peso máximo {e.peso_maximo:.0f}")
+
+
+FALLAS = {"mirar": mirar, "srm": roto, "unidad": unidad, "pesos": pesos}
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or sys.argv[1] not in FALLAS:
+        sys.exit(__doc__)
+    FALLAS[sys.argv[1]]()</code></pre>
+  </div>
+</details>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 1: mirar antes de tiempo</p>
+<p><b>Provócala.</b> <code>uv run python fallas.py mirar</code>.</p><p><b>Qué tiene que pasar.</b> Dos porcentajes. El de mirar cada día es mayor; el de mirar al final queda cerca del 5&#8239;%. <b>Por qué importa.</b> Cada mirada es otra oportunidad de que el azar cruce el umbral (<a href="../modules/m49-experimentos.html#trampas">M49</a>). No guarda nada.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 140" role="img" aria-labelledby="fml08x1t fml08x1d">
+<title id="fml08x1t">mirar antes de tiempo</title>
+<desc id="fml08x1d">Frenar cuando conviene multiplica los falsos ganadores.</desc>
+<defs><marker id="fml08x1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="108" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="108" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">El error</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Lo correcto</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">mirar cada día</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">frenar al primer p &lt; 0.05</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">14 oportunidades</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">fijar la fecha antes</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">mirar el resultado una vez</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">o usar un método secuencial</text>
+</svg>
+</div>
+<figcaption><b>Figura ML08.11.</b> Frenar cuando conviene multiplica los falsos ganadores.</figcaption>
+</figure>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 2: un reparto roto</p>
+<p><b>Provócala.</b> <code>uv run python fallas.py srm</code>.</p><p><b>Qué tiene que pasar.</b> Sin pérdida: 20000 contra 20000, χ² 0. Con 5&#8239;%: 20000 contra 19000, χ² = 2 × 500² / 19 500 = 25.6. La diferencia de compras de la segunda línea ya no es el efecto, aunque el efecto real es 0 en las dos. <b>Por qué importa.</b> Lo que se perdió no era una muestra al azar: eran los más activos, y la diferencia sale de ahí. No guarda nada.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 140" role="img" aria-labelledby="fml08x2t fml08x2d">
+<title id="fml08x2t">un reparto roto</title>
+<desc id="fml08x2d">Un reparto roto fabrica diferencias sin que haya efecto.</desc>
+<defs><marker id="fml08x2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="108" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="108" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">El error</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Lo correcto</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">20 000 contra 19 000</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">faltan los más activos</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">se compara gente distinta</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">revisar SRM primero</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">no leer el resultado</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">buscar qué filtró usuarios</text>
+</svg>
+</div>
+<figcaption><b>Figura ML08.12.</b> Un reparto roto fabrica diferencias sin que haya efecto.</figcaption>
+</figure>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 3: la unidad equivocada</p>
+<p><b>Provócala.</b> <code>uv run python fallas.py unidad</code>.</p><p><b>Qué tiene que pasar.</b> Dos porcentajes de falsos ganadores sobre 200 experimentos sin efecto. El de contar visitas como personas tiende a quedar arriba del 5&#8239;%; el del método delta, cerca. Con 200 repeticiones hay ruido de unos 3 puntos. <b>Por qué importa.</b> El error estándar chico de más convierte ruido en hallazgos. No guarda nada.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 140" role="img" aria-labelledby="fml08x3t fml08x3d">
+<title id="fml08x3t">la unidad equivocada</title>
+<desc id="fml08x3d">La unidad del análisis tiene que ser la del sorteo.</desc>
+<defs><marker id="fml08x3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="108" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="108" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">El error</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Lo correcto</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">sorteo por usuario</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">análisis por visita</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">intervalo demasiado angosto</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">sorteo por usuario</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">análisis por usuario</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">método delta</text>
+</svg>
+</div>
+<figcaption><b>Figura ML08.13.</b> La unidad del análisis tiene que ser la del sorteo.</figcaption>
+</figure>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 4: pesos de IPS enormes</p>
+<p><b>Provócala.</b> <code>uv run python fallas.py pesos</code>.</p><p><b>Qué tiene que pasar.</b> El peso máximo es 1000 sin tope y las filas útiles rondan las 20 de 20 000. El IPS salta entre semillas. Con tope 100, el IPS queda en exactamente la décima parte del sin tope, porque cada peso pasa de 1000 a 100, y el SNIPS no cambia, porque todos los pesos que no son cero son iguales entre sí. <b>Por qué importa.</b> El recorte no arregla la falta de datos: cambia varianza por sesgo, y en IPS el sesgo puede ser enorme. No guarda nada.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 140" role="img" aria-labelledby="fml08x4t fml08x4d">
+<title id="fml08x4t">pesos de IPS enormes</title>
+<desc id="fml08x4d">Con poca exploración no hay estimador que alcance.</desc>
+<defs><marker id="fml08x4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="108" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="108" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">El error</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Lo correcto</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">propensión 0.001</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">peso 1000 por fila</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">veinte filas deciden</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">explorar lo suficiente</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">mirar la muestra efectiva</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">no confiar si es chica</text>
+</svg>
+</div>
+<figcaption><b>Figura ML08.14.</b> Con poca exploración no hay estimador que alcance.</figcaption>
+</figure>
+<h2 id="limitaciones">Limitaciones</h2>
+<ul>
+<li><b>Lo que no hace.</b> No implementa pruebas secuenciales, interleaving, holdouts ni aleatorización por grupos.</li>
+<li><b>Dónde se rompe.</b> IPS trata cada posición de la lista por separado e ignora cómo un ítem cambia a los de al lado. La versión chica de Open Bandit Dataset tiene pocos clics: los intervalos pueden no distinguir las políticas. El bootstrap de 1 000 remuestras sobre el conjunto completo tarda mucho y usa mucha memoria.</li>
+<li><b>Riesgos que quedan.</b> La API no autentica: cualquiera que llegue al puerto registra compras. Por eso escucha en <code>127.0.0.1</code>. Comparte una conexión de SQLite entre hilos, que alcanza para probar y no para carga.</li>
+<li><b>La asignación no es la exposición.</b> Aquí pedir la variante cuenta como exposición. Si tu aplicación la pide y después no muestra nada, se diluye el efecto.</li>
+</ul>
+<h3 id="limitaciones-costo">Costo y latencia, con la cuenta a mano</h3>
+<p>No hay APIs de pago ni GPU. Lo que cuesta un experimento es tiempo de tráfico. Con los supuestos del módulo (20 000 000 de personas por día y 10&#8239;% en el experimento, 2 000 000 por día, contando personas nuevas cada día, lo que es optimista):</p>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>δ</th><th>Por grupo</th><th>Total</th><th>Días de tráfico</th></tr></thead>
+<tbody>
+<tr><td>0.001</td><td class="r">760 000</td><td class="r">1 520 000</td><td>menos de 1</td></tr>
+<tr><td>0.0005</td><td class="r">3 040 000</td><td class="r">6 080 000</td><td>unos 3</td></tr>
+<tr><td>0.0001</td><td class="r">76 000 000</td><td class="r">152 000 000</td><td>76</td></tr>
+</tbody>
+</table>
+</div>
+<p>Aunque los usuarios alcancen en un día, el experimento dura al menos una semana completa. Para la memoria: el simulador guarda dos matrices de 20 000 × 14 enteros de 8 bytes por grupo, unos 4.5 MB por grupo.</p>
+<h3 id="limitaciones-produccion">Qué cambia en producción</h3>
+<ul>
+<li>La exposición se registra cuando la pantalla se mostró, junto a la variante y la propensión final.</li>
+<li>Muchos experimentos conviven en capas.</li>
+<li>El SRM y las métricas de protección se calculan solos y frenan el análisis.</li>
+<li>Los registros van a un almacén analítico, no a SQLite.</li>
+</ul>
+<h2 id="repositorio">Tu repositorio</h2>
+<div class="pj-repo" data-repo="ml08">
+<p class="pj-repo-head">Sube el proyecto a un repositorio propio, por ejemplo <code>ml08-ab</code>, y pega aquí el enlace. Revisa con <code>git status</code> que <code>zr-obp/</code> y las bases <code>.db</code> no aparezcan.</p>
+<ul class="pj-checks">
+<li data-check="potencia">Calculaste el tamaño de muestra para dos valores de δ.</li>
+<li data-check="api">El resumen respondió con el SRM.</li>
+<li data-check="ab">Corriste <code>exp ab</code> y comparaste la diferencia simple con CUPED.</li>
+<li data-check="obd">Anotaste estimado, intervalo, medido y muestra efectiva de las dos políticas.</li>
+<li data-check="pruebas"><code>uv run pytest</code> dice <code>17 passed</code>.</li>
+<li data-check="fallas">Provocaste las cuatro fallas.</li>
+</ul>
+</div>
+<h2 id="conectar">Cómo conectar</h2>
+<ul class="pj-connect">
+<li>
+<p class="pj-connect-title">ML00, el laboratorio</p>
+<p>La disciplina de partir por tiempo y medir con pruebas a mano. <a href="ml00-laboratorio.html">ML00</a>.</p>
+</li>
+<li>
+<p class="pj-connect-title">ML01, la línea base</p>
+<p>Lo popular como política a evaluar y el bootstrap para los intervalos. <a href="ml01-linea-base.html">ML01</a>.</p>
+</li>
+<li>
+<p class="pj-connect-title">M49, evaluar y experimentar</p>
+<p>La teoría de cada pieza: <a href="../modules/m49-experimentos.html#potencia">potencia</a>, <a href="../modules/m49-experimentos.html#cuped">CUPED</a>, <a href="../modules/m49-experimentos.html#contrafactual">IPS</a> y <a href="../modules/m49-experimentos.html#trampas">las trampas</a>.</p>
+</li>
+</ul>
