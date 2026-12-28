@@ -1,0 +1,94 @@
+# Una imagen, dos papeles: la api (HTTP en 8080) y el worker (el fan-out y el volcado de contadores).
+# Todos los puertos quedan en 127.0.0.1: el laboratorio no se ve desde la red.
+name: a24-twitter
+
+x-app: &app
+  build: .
+  image: a24-twitter-app
+  depends_on:
+    pgbouncer:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+x-env: &env
+  DB_URL: jdbc:postgresql://pgbouncer:5432/app
+  FLYWAY_URL: jdbc:postgresql://postgres:5432/app
+  REDIS_HOST: redis
+  # Seguidores a partir de los cuales una cuenta deja de hacer fan-out.
+  CELEBRITY_THRESHOLD: ${CELEBRITY_THRESHOLD:-50}
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 2s
+      retries: 30
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.0-p0
+    environment:
+      DATABASE_URL: postgres://app:app@postgres:5432/app
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      DEFAULT_POOL_SIZE: 10
+      MAX_CLIENT_CONN: 200
+    ports:
+      - "127.0.0.1:6432:5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8.10
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  api:
+    <<: *app
+    environment:
+      <<: *env
+      SPRING_PROFILES_ACTIVE: api
+      # true solo en el laboratorio: expone POST /lab/clock para atrasar el reloj del generador.
+      LAB: ${LAB:-true}
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/healthz"]
+      interval: 3s
+      retries: 40
+
+  worker:
+    <<: *app
+    environment:
+      <<: *env
+      SPRING_PROFILES_ACTIVE: worker
+      SPRING_MAIN_WEB_APPLICATION_TYPE: none
+      # Vacío: el worker no se detiene solo. Con fanout-pagina-2 muere antes de la segunda página.
+      CRASH_AT: ${CRASH_AT:-}
+    healthcheck:
+      # El worker toca /tmp/alive en cada vuelta; si el archivo tiene más de un minuto, está colgado.
+      test: ["CMD-SHELL", "test -n \"$$(find /tmp/alive -mmin -1)\""]
+      interval: 5s
+      retries: 12
+    restart: "no"
+
+volumes:
+  pgdata:
