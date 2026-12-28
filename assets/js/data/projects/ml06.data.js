@@ -39,7 +39,7 @@ SD.defineExercise('ml06-neo4j', {
         'Solo en la lista final, para que no se cuenten dos veces los aciertos del método',
         'En las consultas Cypher, aunque la proyección de GDS las conserve para los pesos',
         'En la proyección de GDS, aunque las consultas Cypher las sigan recorriendo igual',
-        'En todo lo que el método lee: consultas, proyecciones de GDS y listas de Redis'
+        'En todo lo que el método puede leer: consultas Cypher, proyecciones de GDS y listas de Redis'
       ],
       answer: 3,
       explain: 'Si una sola fuente las ve, el método conoce la respuesta del examen. Es la falla 2. Ver <a href="#paso-carga">paso 2</a>.' },

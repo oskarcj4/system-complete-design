@@ -133,7 +133,7 @@ add(plate_key([
 
 
 def grafo_fig(fid, titulo, desc, extra=''):
-    pts = {'Ana': (90, 110), 'Carla': (280, 50), 'Diego': (280, 170), 'Luis': (480, 110), 'Eva': (660, 170), 'Teo': (660, 50)}
+    pts = {'Ana': (90, 110), 'Carla': (280, 50), 'Diego': (280, 170), 'Luis': (480, 110), 'Eva': (660, 170), 'Teo': (660, 110)}
     ar = [('Ana', 'Carla'), ('Ana', 'Diego'), ('Carla', 'Luis'), ('Diego', 'Luis'), ('Carla', 'Teo'), ('Diego', 'Eva'), ('Diego', 'Teo')]
     b = []
     for a, c in ar:
@@ -141,7 +141,8 @@ def grafo_fig(fid, titulo, desc, extra=''):
         b.append(f'<line class="dg-edge" x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}"/>')
     b.append(f'<line class="dg-feedback" x1="{pts["Ana"][0]}" y1="{pts["Ana"][1]}" x2="{pts["Luis"][0]}" y2="{pts["Luis"][1]}"/>')
     for n, (x, y) in pts.items():
-        cls = 'dg-box--em' if n == 'Ana' else ('dg-ok' if n == 'Luis' else 'dg-box')
+        cls = 'dg-warnbox' if n == 'Ana' else ('dg-ok' if n == 'Luis' else 'dg-box')
+        b.append(f'<rect x="{x - 40}" y="{y - 18}" width="80" height="36" rx="10" style="fill: var(--bg)"/>')
         b.append(f'<rect class="{cls}" x="{x - 40}" y="{y - 18}" width="80" height="36" rx="10"/>' + text(x, y + 5, n, 'dg-label', 'middle'))
     b.append(text(285, 100, '¿se conocen?', 'dg-tiny', 'middle'))
     b.append(extra)
@@ -164,6 +165,8 @@ add(table(['Medida', 'Cuenta con la figura ML06.3', 'Resultado'], [
 ]))
 add(callout('def', 'Matemática de por medio: el logaritmo natural', f'<p><code>ln</code> crece despacio: ln 3 = 1.10, ln 50 = 3.91, ln 5 000 = 8.52. Un amigo en común de grado 3 aporta 0.91; uno de grado 5 000, 0.12. Con 1 / grado aportarían 0.33 y 0.0002: la diferencia sería demasiado brusca. Ver <a href="{M48}#vecinos">M48, sección 48.3</a>, donde el mismo par con Diego de grado 50 da 1.166, el número que comprueba la prueba del paso 3.</p>'))
 
+add(figure(ficha('fml06k1', 'Adamic-Adar', 'Dos personas y las listas de amigos de cada amigo en común.', 'Suma 1 / ln(grado) de cada amigo que comparten.', 'Un puntaje por candidato; más alto, más probable.', ['en común: Carla (grado 3), Diego (grado 4)', '1 / ln 3 + 1 / ln 4 = 1.632'], 'Un amigo que conoce a todos pesa igual que uno cercano.', 'personas/grafo.py y personas/medidas.py, paso 3.'), '<b>Figura ML06.F1.</b> La ficha de la medida por defecto.'))
+
 add('<h3 id="ae-tope">El segundo salto y su tope</h3>\n')
 add(analogy('Pedirle a cada amigo su agenda completa para buscar conocidos. Con amigos normales, son unas páginas. Si uno es el repartidor de medio barrio, su agenda es más larga que todas las demás juntas, y casi nadie de ahí te interesa.'))
 add(f'<p>Para encontrar amigos de amigos se lee la lista de cada amigo. Con 20 amigos de 20 amigos son 400 aristas. Con un amigo de 4 000, son unas 4 380. El <b>tope</b> es leer como mucho n amistades de cada amigo (200 aquí): pierde algunos candidatos de las cuentas enormes, que son los peores, y acota el trabajo. Está en <a href="{M48}#explosion">M48</a>.</p>\n')
@@ -172,6 +175,8 @@ add(figure(compare('fml06e', 'El tope del segundo salto', 'Dos columnas: sin top
                    ['19 amigos de 20: 380 aristas', '1 amigo de 4 000: lee 200', 'total: unas 580', '', 'trabajo acotado por amigo'], 'Sin tope', 'Con tope 200'),
            '<b>Figura ML06.4.</b> La cuenta a mano de la falla 1. Los números de tu grafo salen en esa sección.'))
 
+add(figure(ficha('fml06k2', 'el tope', 'Los amigos de una persona y sus listas.', 'Lee como mucho 200 amistades de cada amigo.', 'Candidatos con un trabajo acotado.', ['19 amigos de 20 y 1 de 4 000', 'sin tope: 4 380 aristas   con tope: 580'], 'Una sola cuenta enorme decide cuánto tarda la petición.', 'personas/grafo.py y personas/listas.py, pasos 3 y 5.'), '<b>Figura ML06.F2.</b> La ficha del tope.'))
+
 add('<h3 id="ae-ppr">La caminata aleatoria y GDS</h3>\n')
 add(analogy('Un turista perdido que sale de tu casa, camina al azar por las calles y, cada tanto, vuelve a tu casa a empezar de nuevo. Los lugares donde más tiempo pasa son los de tu barrio, aunque no sean vecinos directos.'))
 add(f'<p>El <dfn data-term="pagerank-personalizado">PageRank personalizado</dfn> da un puntaje a todo el grafo desde el punto de vista de una persona: es la fracción del tiempo que pasa en cada nodo una caminata que, en cada paso, sigue a un amigo al azar o vuelve a casa. A diferencia de las tres medidas, ve más allá de dos saltos. <b>Graph Data Science</b> (GDS) es el plugin de Neo4j que lo calcula: primero <b>proyecta</b> el grafo, una copia compacta en memoria, y después corre el algoritmo sobre la copia. En GDS el parámetro se llama <code>dampingFactor</code> (la probabilidad de seguir, 0.85 por defecto {DOC}), así que la de volver a casa es 0.15, el α de <a href="{M48}#ppr">M48</a>.</p>\n')
@@ -179,6 +184,8 @@ add(figure(flow('fml06p', 'Cómo se calcula el PageRank personalizado en GDS',
                 'Cuatro cajas: proyectar el grafo en memoria, elegir la persona como origen, repetir la cuenta veinte veces y ordenar los puntajes sin los amigos.',
                 [('Proyectar', 'gds.graph.project'), ('Origen', 'sourceNodes: [Ana]'), ('Iterar', '20 veces'), ('Ordenar', 'sin sus amigos')], 'gpu'),
            '<b>Figura ML06.5.</b> Los algoritmos de GDS corren sobre la proyección, no sobre la base: si la base cambia, hay que proyectar de nuevo.'))
+
+add(figure(ficha('fml06k3', 'PageRank personalizado', 'La proyección del grafo y una persona de origen.', 'Camina al azar y vuelve a casa con probabilidad 0.15.', 'Un puntaje por persona alcanzada.', ['sourceNodes: [Ana]', 'dampingFactor: 0.85   maxIterations: 20'], 'Quien no comparte ningún amigo queda siempre en cero.', 'personas/grafo.py, paso 3.'), '<b>Figura ML06.F3.</b> La ficha de la caminata.'))
 
 add('<h3 id="ae-ocultar">Esconder aristas para examinar</h3>\n')
 add(analogy('Un examen de memoria: tapas una de cada diez amistades en el papel y le pides a alguien que, mirando el resto, adivine cuáles faltan.'))
@@ -202,3 +209,4 @@ add(f'<p>Una sugerencia equivocada en un feed es un video que no interesa. En un
 add(figure(flow('fml06f', 'El orden de los filtros', 'Cuatro cajas: candidatos puntuados, quitar bloqueados y rechazados, recortar al cupo del día y armar la explicación sin nombrar listas privadas.',
                 [('Candidatos', 'se piden 5 × k'), ('Quitar', 'bloqueo, rechazo'), ('Cupo', '20 por día'), ('Explicar', 'sin privados')], 'service'),
            '<b>Figura ML06.8.</b> Se piden candidatos de más porque los filtros tachan algunos.'))
+add(figure(ficha('fml06k4', 'el filtro de privacidad', 'Candidatos puntuados y lo que se sabe de la persona.', 'Quita bloqueados y rechazados, y recorta al cupo.', 'La lista que se puede mostrar.', ['candidatos [2, 3, 5], bloqueado {3}', 'salen [2, 5]'], 'La persona bloqueada recibe la cuenta de quien la bloqueó.', 'personas/reglas.py y personas/servicio.py, pasos 6 y 7.'), '<b>Figura ML06.F4.</b> La ficha del filtro.'))
