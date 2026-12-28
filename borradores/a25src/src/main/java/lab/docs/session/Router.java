@@ -1,6 +1,8 @@
 package lab.docs.session;
 
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Stream;
 
 import lab.docs.DocsProps;
 import org.slf4j.Logger;
@@ -20,6 +22,7 @@ public class Router {
     private final Owners owners;
     private final Bus bus;
     private final String nodeId;
+    private final ReentrantLock[] locks = Stream.generate(ReentrantLock::new).limit(64).toArray(ReentrantLock[]::new);
 
     public Router(Leases leases, Owners owners, Bus bus, DocsProps props) {
         this.leases = leases;
@@ -29,19 +32,33 @@ public class Router {
     }
 
     public void route(OpRequest r) {
-        String owner = leases.ownerOf(r.doc());
-        if (owner == null) {
-            if (leases.tryAcquire(r.doc())) {
-                owners.forget(r.doc());          // lo que hubiera en memoria es de un lease anterior
-                owner = nodeId;
-            } else {
-                owner = leases.ownerOf(r.doc());
-            }
-        }
+        String owner = owner(r.doc());
         if (nodeId.equals(owner)) {
             owners.submit(r);
         } else if (owner != null) {
             bus.toNode(owner, r);                // si no hay nadie escuchando, el cliente reenvía
+        }
+    }
+
+    /**
+     * Quién atiende el documento, tomándolo si está libre. Va con candado por tramo: sin él, otro hilo ve el
+     * lease nuevo antes del forget, abre el documento y se lo borran a mitad de camino.
+     */
+    private String owner(UUID doc) {
+        ReentrantLock lock = locks[Math.floorMod(doc.hashCode(), locks.length)];
+        lock.lock();
+        try {
+            String owner = leases.ownerOf(doc);
+            if (owner != null) {
+                return owner;
+            }
+            if (leases.tryAcquire(doc)) {
+                owners.forget(doc);              // lo que hubiera en memoria es de un lease anterior
+                return nodeId;
+            }
+            return leases.ownerOf(doc);
+        } finally {
+            lock.unlock();
         }
     }
 

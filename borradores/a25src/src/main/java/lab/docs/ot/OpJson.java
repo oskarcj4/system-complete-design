@@ -8,8 +8,8 @@ import tools.jackson.databind.JsonNode;
 /** El formato de la red y del log, el de ot.js: un número positivo conserva, un texto inserta, un negativo borra. */
 public final class OpJson {
 
-    public static final int MAX_PARTS = 1_000;
-    public static final int MAX_INSERT = 10_000;
+    public static final int MAX_PARTS = 10_000;
+    public static final int MAX_INSERT = 200_000;
 
     private OpJson() {
     }
