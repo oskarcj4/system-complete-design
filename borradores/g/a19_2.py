@@ -183,7 +183,7 @@ add('<h3 id="paso-digest">Paso 9. Cerrar el ciclo sin bucle</h3>\n')
 add('<p>Falta que el pipeline escriba el digest. Añade al final de <code>ci.yml</code> el último job:</p>\n')
 add(code('yaml', tramo('.github/workflows/ci.yml', '  desplegar:')))
 add(plegado('Ver ci.yml completo, para copiar', arch('yaml', '.github/workflows/ci.yml')))
-add(code('bash', '''git add .github deploy && git commit -m "despliegue por GitOps" && git push
+add(code('bash', '''git add .github deploy cluster && git commit -m "despliegue por GitOps" && git push
 # Cuando los tres jobs estén en verde:
 git pull --rebase                      # baja el commit que hizo el bot
 grep -A2 "newName" deploy/app/kustomization.yaml
