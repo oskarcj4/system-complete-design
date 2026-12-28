@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import lab.docs.DocsProps;
 import lab.docs.ot.OpJson;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -21,11 +22,13 @@ public class RevisionLog {
     private final JdbcClient db;
     private final TransactionTemplate tx;
     private final JsonMapper json;
+    private final long pauseMillis;
 
-    public RevisionLog(JdbcClient db, TransactionTemplate tx, JsonMapper json) {
+    public RevisionLog(JdbcClient db, TransactionTemplate tx, JsonMapper json, DocsProps props) {
         this.db = db;
         this.tx = tx;
         this.json = json;
+        this.pauseMillis = props.pauseBeforeAppend().toMillis();
     }
 
     /** Toma el documento: sube la época. Desde aquí, el dueño anterior ya no puede escribir. */
@@ -43,6 +46,7 @@ public class RevisionLog {
     public boolean append(UUID doc, long epoch, List<Revision> batch) {
         long first = batch.getFirst().rev();
         long last = batch.getLast().rev();
+        labPause();
         return Boolean.TRUE.equals(tx.execute(status -> {
             // La fila queda bloqueada hasta el COMMIT: dos escritores del mismo documento van en fila.
             int owns = db.sql("UPDATE documents SET head_rev = ? WHERE id = ? AND epoch = ? AND head_rev = ?")
@@ -61,6 +65,18 @@ public class RevisionLog {
             }
             return true;
         }));
+    }
+
+    /** Laboratorio: imita una pausa larga del recolector entre decidir y escribir. */
+    private void labPause() {
+        if (pauseMillis > 0) {
+            try {
+                Thread.sleep(pauseMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        }
     }
 
     public List<Revision> after(UUID doc, long rev) {
