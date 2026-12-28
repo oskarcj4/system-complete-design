@@ -1,0 +1,127 @@
+# Un PostgreSQL primario, una réplica de lectura y una imagen con cuatro papeles:
+# migrate (crea las tablas y sale), api (8080), worker (8081) y tienda (8090, el comercio que recibe avisos).
+# Los secretos vienen de .env, que no se versiona. Los puertos solo escuchan en tu máquina.
+name: pasarela
+
+x-app: &app
+  build: .
+  image: pasarela:local
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    replica:
+      condition: service_healthy
+
+x-health: &health
+  interval: 5s
+  timeout: 3s
+  retries: 30
+
+services:
+  postgres:
+    image: postgres:18.7
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      # Las lee db/init/10-roles.sh la primera vez que se crea el volumen.
+      DB_API_PASSWORD: ${DB_API_PASSWORD:?falta en .env}
+      DB_WORKER_PASSWORD: ${DB_WORKER_PASSWORD:?falta en .env}
+      DB_TIENDA_PASSWORD: ${DB_TIENDA_PASSWORD:?falta en .env}
+      REPL_PASSWORD: ${REPL_PASSWORD:?falta en .env}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      <<: *health
+      # -h 127.0.0.1: durante la inicialización postgres solo escucha en el socket; así no se declara sano antes.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U app -d app"]
+
+  replica:
+    image: postgres:18.7
+    # Corre como el usuario postgres desde el principio: todo lo que escribe ya es suyo.
+    user: postgres
+    environment:
+      # La usan pg_basebackup y, después, la réplica para conectarse al primario.
+      PGPASSWORD: ${REPL_PASSWORD:?falta en .env}
+    entrypoint: ["sh", "/replica.sh"]
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - replicadata:/var/lib/postgresql
+      - ./db/replica.sh:/replica.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      <<: *health
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U app -d app"]
+
+  # Corre Flyway como dueño de las tablas y termina.
+  migrate:
+    build: .
+    image: pasarela:local
+    environment:
+      SPRING_PROFILES_ACTIVE: migrate
+      SPRING_MAIN_WEB_APPLICATION_TYPE: none
+      DB_URL: jdbc:postgresql://postgres:5432/app
+      DB_USER: app
+      DB_PASSWORD: app
+      FLYWAY_ENABLED: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    environment:
+      SPRING_PROFILES_ACTIVE: api
+      DB_URL: jdbc:postgresql://postgres:5432/app
+      DB_USER: pasarela_api
+      DB_PASSWORD: ${DB_API_PASSWORD}
+      DB_REPLICA_URL: jdbc:postgresql://replica:5432/app
+      STRIPE_API_KEY: ${STRIPE_API_KEY:?falta en .env}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:?falta en .env}
+      CHAOS_LOSE_RESPONSE: ${CHAOS_LOSE_RESPONSE:-false}
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+
+  worker:
+    <<: *app
+    environment:
+      SPRING_PROFILES_ACTIVE: worker
+      DB_URL: jdbc:postgresql://postgres:5432/app
+      DB_USER: pasarela_worker
+      DB_PASSWORD: ${DB_WORKER_PASSWORD}
+      STRIPE_API_KEY: ${STRIPE_API_KEY}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?falta en .env}
+      RECONCILIATION_PARALLELISM: ${RECONCILIATION_PARALLELISM:-1}
+    ports:
+      - "127.0.0.1:8081:8080"
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+
+  # El comercio de ejemplo: no habla con Stripe y su rol no ve las tablas de dinero.
+  tienda:
+    <<: *app
+    environment:
+      SPRING_PROFILES_ACTIVE: tienda
+      DB_URL: jdbc:postgresql://postgres:5432/app
+      DB_USER: pasarela_tienda
+      DB_PASSWORD: ${DB_TIENDA_PASSWORD}
+      TIENDA_FAIL: ${TIENDA_FAIL:-false}
+    ports:
+      - "127.0.0.1:8090:8080"
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+
+volumes:
+  pgdata:
+  replicadata:
