@@ -22,7 +22,7 @@ SD.defineExercise('a18-kafka', {
       options: [
         'Cuando lo recibe del poll, para que ningún otro lo tome.',
         'Cada cinco segundos, solo, con el auto commit del cliente.',
-        'Después del commit de la base que guardó el cobro.',
+        'Después de que la base confirme la transacción del cobro.',
         'Antes del commit de la base, por si este termina fallando.'
       ],
       answer: 2,
@@ -82,7 +82,7 @@ SD.defineExercise('a18-kafka', {
       options: [
         'El broker corta el cobro a los 10 segundos y deshace la transacción.',
         'Nada: los heartbeats siguen saliendo y el consumidor conserva la partición.',
-        'La partición pasa a otro, que vuelve a recibir el mensaje.',
+        'La partición pasa a otro consumidor, que vuelve a recibir ese mensaje.',
         'El mensaje va solo a la DLQ, porque superó el plazo de proceso.'
       ],
       answer: 2,
