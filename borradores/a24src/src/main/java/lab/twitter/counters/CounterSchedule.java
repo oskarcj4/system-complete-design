@@ -22,7 +22,8 @@ public class CounterSchedule {
         flusher.flushOnce();
     }
 
-    @Scheduled(fixedDelayString = "${app.counters.reconcile-every-ms}")
+    @Scheduled(fixedDelayString = "${app.counters.reconcile-every-ms}",
+            initialDelayString = "${app.counters.reconcile-every-ms}")
     void reconcile() {
         flusher.reconcileOnce();
     }
