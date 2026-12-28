@@ -74,8 +74,11 @@ public class GenerationWorker implements SmartLifecycle {
     }
   }
 
-  /** Atiende un trabajo si hay turno y cola. Lo usan el bucle y las pruebas. */
-  public boolean runOnce() {
+  /**
+   * Atiende un trabajo si hay turno y cola. Lo usan el bucle y las pruebas.
+   * synchronized: un owner es un solo hilo, porque take devuelve otra vez su propio trabajo.
+   */
+  public synchronized boolean runOnce() {
     var next = store.take(owner);
     if (next.isEmpty()) {
       return false;
@@ -95,8 +98,9 @@ public class GenerationWorker implements SmartLifecycle {
       metrics.generation(job.model(), Duration.ofNanos(System.nanoTime() - start));
       metrics.tokens(job.model(), r.inputTokens(), r.outputTokens());
       settle(job, "done", actual, r.text(), r.inputTokens(), r.outputTokens());
-    } catch (ModelClient.ModelException e) {
-      log.warn("La generación {} falló: {}", job.id(), e.getMessage());
+    } catch (RuntimeException e) {
+      // Cualquier fallo, no solo el de Ollama: sin respuesta no se cobra.
+      log.warn("La generación {} falló: {}", job.id(), e.toString());
       settle(job, "failed", 0, "", 0, 0);
     } finally {
       renewal.cancel(false);

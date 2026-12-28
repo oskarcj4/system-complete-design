@@ -13,8 +13,11 @@ end
 local capacity = tonumber(ARGV[8])
 local delta = tonumber(j[2]) - tonumber(ARGV[4])
 local q = 'quota:' .. j[1]
-local tokens = tonumber(redis.call('HGET', q, 'tokens') or ARGV[8])
-redis.call('HSET', q, 'tokens', math.min(capacity, tokens + delta))
+local tokens = tonumber(redis.call('HGET', q, 'tokens'))
+-- delta negativo: costó más que lo reservado y el saldo puede quedar en deuda.
+if tokens then
+  redis.call('HSET', q, 'tokens', math.min(capacity, tokens + delta))
+end
 
 redis.call('HSET', job, 'state', ARGV[3], 'answer', ARGV[5], 'in', ARGV[6], 'out', ARGV[7],
   'charged', ARGV[4])

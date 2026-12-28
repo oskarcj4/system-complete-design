@@ -4,7 +4,21 @@
 local t = redis.call('TIME')
 local now = t[1] * 1000 + math.floor(t[2] / 1000)
 
-if redis.call('EXISTS', KEYS[1]) == 1 then return {} end
+-- El turno está ocupado. Si es mío y estoy pidiendo otro, la respuesta anterior
+-- se perdió (un timeout de red): devuelvo el mismo trabajo en lugar de dejarlo morir.
+local lock = redis.call('GET', KEYS[1])
+if lock then
+  local id, owner = string.match(lock, '^(.-)|(.*)$')
+  if owner ~= ARGV[1] then return {} end
+  local mine = redis.call('HMGET', 'job:' .. id, 'user', 'prompt', 'model', 'maxTokens',
+    'cost', 'weight', 'state')
+  if mine[7] == 'running' then
+    redis.call('PEXPIRE', KEYS[1], ARGV[2])
+    redis.call('ZADD', KEYS[3], 'XX', now + tonumber(ARGV[2]), id)
+    return {id, mine[2], mine[3], mine[4], mine[5], mine[6]}
+  end
+  redis.call('DEL', KEYS[1])
+end
 
 while true do
   local head = redis.call('ZRANGE', KEYS[2], 0, 0)
@@ -19,9 +33,12 @@ while true do
   elseif redis.call('EXISTS', 'hb:' .. id) == 0 then
     -- Nadie pregunta por este trabajo: se devuelve la reserva entera y se pasa al siguiente.
     if redis.call('ZREM', KEYS[3], id) == 1 then
+      -- Si la clave del saldo ya venció, el balde está lleno: no hay nada que devolver.
       local q = 'quota:' .. j[1]
-      local tokens = tonumber(redis.call('HGET', q, 'tokens') or ARGV[3])
-      redis.call('HSET', q, 'tokens', math.min(tonumber(ARGV[3]), tokens + tonumber(j[5])))
+      local tokens = tonumber(redis.call('HGET', q, 'tokens'))
+      if tokens then
+        redis.call('HSET', q, 'tokens', math.min(tonumber(ARGV[3]), tokens + tonumber(j[5])))
+      end
       redis.call('DEL', 'active:' .. j[1])
       redis.call('HSET', job, 'state', 'abandoned')
     end

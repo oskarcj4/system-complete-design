@@ -9,8 +9,10 @@ if j[3] ~= 'queued' then return {'NOT_QUEUED', j[3]} end
 redis.call('ZREM', KEYS[1], ARGV[1])
 if redis.call('ZREM', KEYS[2], ARGV[1]) == 1 then
   local q = 'quota:' .. j[1]
-  local tokens = tonumber(redis.call('HGET', q, 'tokens') or ARGV[3])
-  redis.call('HSET', q, 'tokens', math.min(tonumber(ARGV[3]), tokens + tonumber(j[2])))
+  local tokens = tonumber(redis.call('HGET', q, 'tokens'))
+  if tokens then
+    redis.call('HSET', q, 'tokens', math.min(tonumber(ARGV[3]), tokens + tonumber(j[2])))
+  end
 end
 redis.call('HSET', job, 'state', 'cancelled')
 redis.call('DEL', 'active:' .. j[1], 'hb:' .. ARGV[1])

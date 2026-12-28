@@ -8,8 +8,10 @@ local died, expired, abandoned = 0, 0, 0
 
 local function refund(user, cost)
   local q = 'quota:' .. user
-  local tokens = tonumber(redis.call('HGET', q, 'tokens') or capacity)
-  redis.call('HSET', q, 'tokens', math.min(capacity, tokens + tonumber(cost)))
+  local tokens = tonumber(redis.call('HGET', q, 'tokens'))
+  if tokens then
+    redis.call('HSET', q, 'tokens', math.min(capacity, tokens + tonumber(cost)))
+  end
 end
 
 local function close(id, state, giveBack)
@@ -19,7 +21,7 @@ local function close(id, state, giveBack)
   redis.call('ZREM', KEYS[3], id)
   if j[1] then
     if giveBack then refund(j[1], j[2]) end
-    redis.call('HSET', job, 'state', state)
+    redis.call('HSET', job, 'state', state, 'charged', giveBack and 0 or j[2])
     redis.call('DEL', 'active:' .. j[1])
   end
 end

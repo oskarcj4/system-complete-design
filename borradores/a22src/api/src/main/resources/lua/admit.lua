@@ -22,7 +22,8 @@ if tokens < cost then
 end
 tokens = tokens - cost
 redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', now)
-redis.call('EXPIRE', KEYS[1], math.ceil(capacity / refill) + 600)
+-- Vence cuando ya se habría llenado solo, con margen para lo que espera en la cola.
+redis.call('EXPIRE', KEYS[1], math.ceil(capacity / refill + tonumber(ARGV[12]) / 1000) + 600)
 
 local job = 'job:' .. ARGV[1]
 redis.call('HSET', job, 'user', ARGV[2], 'prompt', ARGV[3], 'model', ARGV[4],

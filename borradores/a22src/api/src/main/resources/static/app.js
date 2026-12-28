@@ -38,12 +38,21 @@ function stop(message) {
 
 async function poll() {
   const r = await call('GET', '/v1/jobs/' + jobId);
+  if (r.status === 503) {
+    // Redis no responde: el trabajo puede seguir ahí, se vuelve a preguntar.
+    $('status').textContent = 'El servidor no puede consultar. Reintentando.';
+    timer = setTimeout(poll, (Number(r.retryAfter) || 5) * 1000);
+    return;
+  }
   if (r.status !== 200) {
     return stop('No se pudo consultar (' + r.status + ').');
   }
   const job = r.data;
   if (job.state === 'queued') {
-    $('status').textContent = 'En la cola, posición ' + job.position + ' (' + job.model + ').';
+    // position es null si el worker lo tomó mientras se armaba la respuesta.
+    $('status').textContent = job.position
+      ? 'En la cola, posición ' + job.position + ' (' + job.model + ').'
+      : 'A punto de empezar (' + job.model + ').';
   } else if (job.state === 'running') {
     $('status').textContent = 'Generando con ' + job.model + '.';
   } else if (job.state === 'done') {
@@ -75,5 +84,7 @@ $('cancel').addEventListener('click', async () => {
   const r = await call('DELETE', '/v1/jobs/' + jobId);
   if (r.status === 204) {
     stop('Cancelado. Se devolvió la reserva.');
+  } else if (r.status === 409) {
+    $('status').textContent = 'Ya está generando: no se puede cancelar.';
   }
 });
