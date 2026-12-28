@@ -257,7 +257,7 @@ b.append(fail(4, 'Redis olvida una timeline',
 
 # ------------------------------------------------------------------ hilos
 b.append(h2('hilos', 'La versión con hilos'))
-b.append(p('Dos lugares ganan con concurrencia explícita: el generador, donde muchas requests piden ids a la vez, y el fan-out, que espera a Redis página por página. La versión de arriba queda igual; estas clases se activan con una variable. La teoría (race conditions, deadlock, <code>Atomic*</code>, semáforos) está en la guía AH «Hilos en Java».'))
+b.append(p('Dos lugares ganan con concurrencia explícita: el generador, donde muchas requests piden ids a la vez, y el fan-out, que espera a Redis página por página. La versión de arriba queda igual; estas clases se activan con una variable. La teoría (race conditions, deadlock, <code>Atomic*</code>, semáforos) no se desarrolla aquí: se da por conocida.'))
 b.append(h3('hilos-ids', 'Snowflake sin locks'))
 b.append(F.cas())
 b.append(archivo(J + 'ids/AtomicSnowflake.java'))
