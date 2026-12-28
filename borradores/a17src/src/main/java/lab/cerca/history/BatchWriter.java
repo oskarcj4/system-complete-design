@@ -135,6 +135,7 @@ public class BatchWriter implements PositionWriter, SmartLifecycle {
             if (p != null) {
                 batch.add(p);
                 queue.drainTo(batch, batchSize - batch.size());
+                inFlight.set(batch.size());   // ya salieron de la cola: siguen pendientes
             }
         }
         return batch;

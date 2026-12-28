@@ -169,8 +169,7 @@ def body(g):
     add(shutdown(g))
     add(g.java('history/HistoryConfig'))
     add('<p><code>HistoryConfig</code> nombra también a <code>ParallelBatchWriter</code>, la variante con hilos. '
-        'Cópialo ahora para que compile; se explica en <a href="#hilos">La versión con hilos</a>.</p>\n')
-    add(g.java('history/ParallelBatchWriter'))
+        'Para que compile, crea ya ese archivo: está completo en <a href="#hilos">La versión con hilos</a>.</p>\n')
     add(g.why('Una cola en memoria, acotada, y un solo escritor. Se pierde lo que haya en la memoria si el proceso muere de golpe: como mucho, lo de alrededor de un segundo.',
               'Escribir cada posición en la request, o una cola durable (un stream de Redis o Kafka) entre la API y la base. La primera cuesta una transacción por reporte; la segunda, otra pieza que operar.',
               'Con la base caída durante mucho rato, la cola se llena: a 100 posiciones por segundo, 10&#8239;000 lugares alcanzan para 100 segundos. Después, <code>history</code> empieza a volver en <code>false</code>.'))
