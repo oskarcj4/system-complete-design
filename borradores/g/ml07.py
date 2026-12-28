@@ -4,10 +4,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-import lib
-from lib import *
-
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import lib  # noqa: E402
+from lib import *  # noqa: E402,F403
+
 WT = HERE.parent.parent
 lib.ROOT = WT                                   # build() usa el tools/ de este árbol
 lib.SCR = Path(os.environ.get('ML07_TMP', tempfile.gettempdir()))   # el fragmento no se versiona

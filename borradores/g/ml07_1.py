@@ -1,7 +1,7 @@
 # ML07, parte 1: objetivos, la excusa con la arquitectura, el viaje corto y Antes de empezar.
 
 add(objectives([
-    'Construir un simulador de clics con un CTR que solo él conoce, y medir cada política por su <dfn data-term="explorar-explotar">arrepentimiento</dfn>: los clics que pierde por no saber la respuesta.',
+    'Construir un simulador de clics con un CTR que solo él conoce, y medir cada política por su arrepentimiento: los clics que pierde por no saber la respuesta.',
     'Programar azar y codicioso como líneas base, y después epsilon-greedy, UCB1 y Thompson.',
     'Comparar con 30 semillas y con la diferencia pareada, en lugar de creerle a una sola corrida.',
     'Agregar contexto con un bandit lineal (LinUCB) y registrar cada decisión con su propensión para poder evaluarla después.',
@@ -159,7 +159,7 @@ fig(4, 'fml074', 'Números aleatorios comunes', 'Una tabla con una fila por impr
 # ---- explorar
 add('<h3 id="ae-explorar">Explorar o explotar</h3>\n')
 add(analogy('Tu restaurante de siempre contra el que abrió ayer. Ir siempre al de siempre te asegura una buena cena y te impide saber si el nuevo es mejor.'))
-add(f'<p>Explotar es mostrar lo que hoy parece mejor. Explorar es mostrar algo dudoso para saber más. La política más tentadora, la <b>codiciosa</b>, prueba un poco y después solo explota. Si en la prueba la miniatura buena tuvo mala suerte, no vuelve a aparecer. M47 lo cuenta en <a href="{M47}#exploracion">explorar o explotar</a>.</p>\n')
+add(f'<p>El dilema entre <dfn data-term="explorar-explotar">explorar y explotar</dfn> es este. Explotar es mostrar lo que hoy parece mejor. Explorar es mostrar algo dudoso para saber más. La política más tentadora, la <b>codiciosa</b>, prueba un poco y después solo explota. Si en la prueba la miniatura buena tuvo mala suerte, no vuelve a aparecer. M47 lo cuenta en <a href="{M47}#exploracion">explorar o explotar</a>.</p>\n')
 add(figure(compare('fml075', 'La trampa del codicioso',
                    'Con 20 pruebas por brazo y un CTR de 6.5 por ciento, la probabilidad de que la mejor miniatura no reciba ningún clic es 0.935 elevado a 20, cerca de 0.26. El codicioso puede descartarla para siempre; una política que sigue explorando vuelve a probarla.',
                    ['Prueba 20 veces cada una.', 'La 3 (6.5%) no saca clics:', '0.935^20 = 0.26 de las veces.', 'La 2 saca uno y gana.', 'La 3 no vuelve nunca.'],
@@ -174,7 +174,7 @@ add(callout('def', 'Matemática de por medio: la cuenta de dos casos', '<p>Al az
 
 
 def lineas():
-    b = [f'<path class="sim-axis" d="M70 20 V190 H640" fill="none"/>', t(355, 216, 'impresiones (0 a 10 000)', 'dg-tiny', 'middle'),
+    b = [f'<path class="sim-axis" d="M70 20 V190 H640" style="fill: none"/>', t(355, 216, 'impresiones (0 a 10 000)', 'dg-tiny', 'middle'),
          t(62, 24, '133', 'dg-tiny', 'end'), t(62, 194, '0', 'dg-tiny', 'end')]
     esc = 170 / 133.3
     for v, color, lab in [(133.3, 'client', 'azar: 0.0133 por impresión'), (13.3, 'gpu', 'piso de epsilon 0.1')]:
@@ -227,10 +227,10 @@ add(callout('def', 'Matemática de por medio: la distribución Beta', '<p>Beta(a
 
 
 def beta_fig():
-    b = [f'<path class="sim-axis" d="M70 20 V180 H700" fill="none"/>', t(385, 208, 'CTR posible', 'dg-tiny', 'middle')]
+    b = [f'<path class="sim-axis" d="M70 20 V180 H700" style="fill: none"/>', t(385, 208, 'CTR posible', 'dg-tiny', 'middle')]
     for v in (0, 0.2, 0.4, 0.6):
         b.append(t(70 + v * 1000, 196, f'{v:g}', 'dg-tiny', 'middle'))
-    for a, c, color, lab, lx, ly in [(3, 9, 'client', 'Beta(3, 9): 2 clics en 10', 420, 120), (21, 81, 'gpu', 'Beta(21, 81): 20 en 100', 320, 36)]:
+    for a, c, color, lab, lx, ly in [(3, 9, 'client', 'Beta(3, 9): 2 clics en 10', 480, 150), (21, 81, 'gpu', 'Beta(21, 81): 20 en 100', 320, 36)]:
         lb = math.lgamma(a) + math.lgamma(c) - math.lgamma(a + c)
         pts = []
         for i in range(1, 125):
@@ -268,14 +268,14 @@ add(analogy('Mandas tres invitaciones y, al minuto, nadie contestó. Contarlo co
 add('<p>Un clic puede tardar; una compra, días. Mientras tanto, la política tiene que seguir decidiendo. Hay que fijar una <b>ventana</b>: pasado ese plazo, sin clic es un no. La pregunta es cuándo se entera la política de cada cosa, y hay tres respuestas.</p>\n')
 b = [t(20, 24, 'impresión en t = 10, ventana de 5; el clic llega en t = 11', 'dg-group')]
 for i, (modo, ev) in enumerate([('esperar', [(15, 'ver + clic')]), ('contar_ya', [(10, 'ver'), (11, 'clic')]), ('al_llegar', [(11, 'ver + clic')])]):
-    y = 56 + 46 * i
+    y = 58 + 62 * i
     b += [t(20, y + 4, modo, 'dg-small dg-mono'), f'<path class="sim-grid" d="M130 {y} H720"/>']
     for k, (tt, lab) in enumerate(ev):
         x = 150 + (tt - 10) * 100
         b += [f'<circle cx="{x}" cy="{y}" r="6" style="fill: var(--l-cache)"/>', t(x, y - 12 if k == 0 else y + 20, lab, 'dg-tiny', 'middle')]
 for tt in range(10, 16):
-    b.append(t(150 + (tt - 10) * 100, 188, f't = {tt}', 'dg-tiny', 'middle'))
-fig(14, 'fml0714', 'Tres momentos para enterarse', 'Una línea de tiempo por modo. esperar entrega ver y clic juntos en t = 15; contar_ya cuenta la vista en t = 10 y el clic en t = 11; al_llegar cuenta las dos cosas en t = 11, y si no hubiera clic contaría la vista en t = 15.', 198, b,
+    b.append(t(150 + (tt - 10) * 100, 218, f't = {tt}', 'dg-tiny', 'middle'))
+fig(14, 'fml0714', 'Tres momentos para enterarse', 'Una línea de tiempo por modo. esperar entrega ver y clic juntos en t = 15; contar_ya cuenta la vista en t = 10 y el clic en t = 11; al_llegar cuenta las dos cosas en t = 11, y si no hubiera clic contaría la vista en t = 15.', 228, b,
     'Los tres casos de <code>test_cuando_se_entera_de_un_clic</code>.')
 add('<p><code>esperar</code> es correcto y lento. <code>contar_ya</code> hunde el estimado durante la ventana: ve la impresión antes que su clic. <code>al_llegar</code> hace lo contrario: los clics entran enseguida y los «no» tarde, así que el estimado sube.</p>\n')
 
@@ -286,7 +286,7 @@ add('<p>Los conteos de una política asumen que el mundo no se mueve. Con 5 000 
 
 
 def olvido():
-    b = [f'<path class="sim-axis" d="M70 20 V170 H690" fill="none"/>', t(380, 198, 'impresiones de antigüedad', 'dg-tiny', 'middle'),
+    b = [f'<path class="sim-axis" d="M70 20 V170 H690" style="fill: none"/>', t(380, 198, 'impresiones de antigüedad', 'dg-tiny', 'middle'),
          t(62, 24, '1', 'dg-tiny', 'end'), t(62, 174, '0', 'dg-tiny', 'end')]
     for k in (0, 1000, 2000, 3000):
         b.append(t(70 + k * 0.2, 186, str(k), 'dg-tiny', 'middle'))

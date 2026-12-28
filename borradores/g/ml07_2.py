@@ -287,7 +287,7 @@ add(W('bandits/contextual.py', 'El mundo con contexto, LinUCB y sus dos rivales.
        ('class AlAzar', [('return np.full', 'El piso, con la misma interfaz.')])]))
 add(predict('ml07-p-contextual'))
 add(try_('uv run bandits contextual', 'Tres líneas. Azar tiene que rondar 190 (0.019 por impresión). Thompson sin contexto no puede bajar mucho de 100: es lo que se pierde con la mejor miniatura fija. LinUCB es el que puede quedar por debajo; anota por cuánto.'))
-add(errs([("ValueError: probabilities do not sum to 1", 'cambiaste <code>propensiones</code> y la suma dejó de ser 1.')]))
+add(errs([("ModuleNotFoundError: No module named 'bandits.contextual'", 'falta el archivo <code>bandits/contextual.py</code>, o tiene otro nombre.')]))
 add(done(['Las cinco políticas comparadas con 30 semillas y su CSV.', 'Un bandit que elige según quién mira.'],
          'uv run bandits comparar --semillas 5 --n 2000', 'Una tabla de cinco filas y tres diferencias, en menos tiempo que la corrida completa.'))
 
@@ -359,7 +359,8 @@ add(W('bandits/bucle.py', 'Simula 30 000 sesiones con lista de cinco.', 'La CLI.
                        ('return (clics + 1)', 'El CTR corregido, con un previo para que un ítem nuevo no valga 0 ni 1.'),
                        ('return clics + desempate', 'Popularidad pura; el desempate decide al principio.')]),
        ('def simular', [('desempate =', 'La «suerte del primer día».'),
-                        ('orden = np.argsort', 'El ranking de esta sesión.'),
+                        ]),
+       ('for _ in range', [('orden = np.argsort', 'El ranking de esta sesión.'),
                         ('if candidato not in lista', 'La exploración no repite un ítem en la lista.'),
                         ('clics[lista] +=', 'Mirar y que guste: CTR por probabilidad de examen.')])]))
 add(predict('ml07-p-bucle'))
