@@ -222,7 +222,7 @@ add(figure(ficha('fml0710', 'UCB1', 'Impresiones y clics de cada brazo.', 'Estim
 # ---- thompson
 add('<h3 id="ae-thompson">Thompson sampling: sortear lo que podría ser</h3>\n')
 add(analogy('Antes de cada salida, imaginas cuán bueno podría ser hoy cada restaurante y vas al que ganó en tu imaginación. Del que conoces mucho imaginas casi siempre lo mismo; del nuevo, cualquier cosa.'))
-add(f'<p>Para cada brazo se mantiene una distribución de CTR posibles: una Beta(1 + clics, 1 + impresiones sin clic). En cada impresión se sortea un número de cada una y se muestra el brazo del número mayor. William Thompson propuso la idea en 1933 {DOC}.</p>\n')
+add(f'<p>En <dfn data-term="thompson-sampling">Thompson sampling</dfn>, para cada brazo se mantiene una distribución de CTR posibles: una Beta(1 + clics, 1 + impresiones sin clic). En cada impresión se sortea un número de cada una y se muestra el brazo del número mayor. William Thompson propuso la idea en 1933 {DOC}.</p>\n')
 add(callout('def', 'Matemática de por medio: la distribución Beta', '<p>Beta(a, b) es una curva sobre los valores de 0 a 1 que dice qué CTR son creíbles. Su centro es <code>a / (a + b)</code>. Beta(1, 1) es plana: cualquier CTR da igual. Beta(3, 9), que son 2 clics en 10 impresiones, tiene centro 0.25 y es ancha. Beta(21, 81), 20 clics en 100, tiene centro 0.206 y es angosta.</p>'))
 
 
