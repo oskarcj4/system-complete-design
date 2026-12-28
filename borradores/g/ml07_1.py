@@ -363,4 +363,4 @@ fig(20, 'fml0720', 'El ciclo y el examen por posición', 'Ordenar por clics, mos
 add(figure(ficha('fml0721', 'el bucle', 'Clics de lo que el sistema mostró.', 'Ordena por esos clics y vuelve a mostrar.', 'Impresiones cada vez más concentradas.',
                  ['20 ítems con CTR 0.05', 'si no hay exploración, los primeros se quedan'],
                  'Sin medir la concentración (Gini), el daño no se ve en el CTR total.', 'bucle.py (paso 9)'),
-           '<b>Figura ML07.22.</b> La ficha del bucle.'))
+           '<b>Figura ML07.21.</b> La ficha del bucle.'))
