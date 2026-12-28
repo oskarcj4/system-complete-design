@@ -6,7 +6,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /** Todo lo de app.* en application.yaml, en un solo lugar y con tipos. */
 @ConfigurationProperties("app")
-public record AppProps(boolean background, boolean lab, String crashAt, int celebrityThreshold,
+public record AppProps(boolean background, boolean lab, int celebrityThreshold,
         Snowflake snowflake, Timeline timeline, Fanout fanout, Counters counters) {
 
     public record Snowflake(Duration lease, long renewEveryMs, long maxBackwardsMs) {

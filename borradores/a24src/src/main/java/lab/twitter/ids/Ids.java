@@ -19,13 +19,13 @@ public class Ids {
     private final long leaseNanos;
     private volatile long validUntil;
 
-    public Ids(WorkerIdLease leases, LabClock clock, AppProps props) {
+    public Ids(WorkerIdLease leases, LabClock clock, IdGeneratorFactory factory, AppProps props) {
         this.leases = leases;
         this.leaseNanos = props.snowflake().lease().toNanos();
         this.validUntil = System.nanoTime() + leaseNanos;
         WorkerIdLease.Lease lease = leases.acquire();
         this.workerId = lease.workerId();
-        this.generator = new Snowflake(workerId, clock::millis, props.snowflake().maxBackwardsMs(), lease.lastMs());
+        this.generator = factory.create(workerId, clock::millis, props.snowflake().maxBackwardsMs(), lease.lastMs());
         log.info("Genero ids como worker {}", workerId);
     }
 
