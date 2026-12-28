@@ -159,6 +159,7 @@ nombra otra de esta lista que va antes, lo hace en texto plano y lo avisa: el l�
 
 El primer lanzamiento (18 agentes a la vez) se cortó por el límite de 5 horas durante la lectura, antes de escribir archivos. Desde entonces trabajan 9 agentes como máximo.
 
-- **En marcha:** ML05, A16, A17, A18, A19, A20, A21, ML06 y ML07.
-- **En pausa:** A22, A23, ML08, A24, A25, A26, C1, C2 y ML09. Conservan su worktree y su rama. Se reanudan con `SendMessage` a `guia-<id>`, que recupera su contexto, a medida que se libera un lugar y en ese orden.
+- **Revisada, espera su turno de merge:** A18 (rama `feat/guia-a18-kafka`, `f5376cf`). Pide en los compartidos: términos de glosario para partición, rebalanceo, KRaft, productor idempotente y retención.
+- **En marcha:** ML05, A16, A17, A19, A20, A21, ML06, ML07 y A22.
+- **En pausa:** A23, ML08, A24, A25, A26, C1, C2 y ML09. Conservan su worktree y su rama. Se reanudan con `SendMessage` a `guia-<id>`, que recupera su contexto, a medida que se libera un lugar y en ese orden.
 - **Respaldo:** los transcripts de los 18 agentes y sus archivos temporales (versiones consultadas) están en `~/.claude/projects/C--Users-oskar-Desktop-ia-system-desing/respaldo-guias-2026-12-28/`. Si un agente ya no se puede reanudar, su reemplazo parte de ahí.
