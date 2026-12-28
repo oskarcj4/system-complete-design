@@ -100,7 +100,7 @@ walk('yaml', 'compose.yaml', rd('compose.yaml'), 'Levanta Redis, Ollama, la api,
      [('name:', [('command:', '<code>appendonly</code> conserva saldos y reservas tras un reinicio; con <code>everysec</code> puedes perder el último segundo. <code>noeviction</code> hace que Redis falle al llenarse en lugar de borrar saldos en silencio.')]),
       ('  ollama:', [('OLLAMA_NUM_PARALLEL', 'Segunda defensa del "de a uno": aunque la api se equivoque, Ollama no genera dos a la vez para el mismo modelo.')]),
       ('  api:', [('healthcheck:', 'La imagen de Java no trae <code>curl</code>: se abre el socket con <code>/dev/tcp</code> de bash y se busca <code>"UP"</code>.')]),
-      ('  gateway:', [('LAB_KEYS', '<code>${VAR:?mensaje}</code> corta el arranque si falta la variable, en lugar de levantar un gateway sin claves.'),
+      ('  gateway:', [('LAB_KEYS', '<code>${VAR:-}</code> deja la variable vacía si falta: el compose se puede validar sin <code>.env</code>, y es el gateway quien se niega a arrancar sin claves.'),
                       ('ports:', 'Sin <code>127.0.0.1</code>, cualquiera en tu red llegaría al puerto.')]),
       ('  prometheus:', [])])
 entero('bash', '.env.example', rd('.env.example'), 'Plantilla de las diez claves.', 'Compose, después de copiarlo como .env.', 'Nada.', 'LAB_KEYS.', 'gateway')
