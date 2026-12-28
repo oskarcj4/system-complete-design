@@ -488,7 +488,7 @@ Idempotency-Key: 2b0f7c1e-5d4a-4c39-8e21-9a6f3d0c5b88
   <figcaption><b>Figura A21.5.</b> Cada flecha es un <code>depends_on</code> con <code>condition: service_healthy</code>: nadie arranca contra algo que todavía no contesta.</figcaption>
 </figure>
 <div class="file-card" data-where="nginx gateway chat ollama pgbouncer postgres">
-  <h4 class="file-card-path" id="archivo-compose-yaml">compose.yaml<span class="file-card-size">103 líneas, 3 bloques</span></h4>
+  <h4 class="file-card-path" id="archivo-compose-yaml">compose.yaml<span class="file-card-size">104 líneas, 4 bloques</span></h4>
   <dl class="file-card-rows">
     <div><dt>Qué hace</dt><dd>Describe los seis servicios, su orden y sus volúmenes.</dd></div>
     <div><dt>Quién lo usa</dt><dd>Tú, con <code>docker compose up</code>.</dd></div>
@@ -497,6 +497,7 @@ Idempotency-Key: 2b0f7c1e-5d4a-4c39-8e21-9a6f3d0c5b88
   </dl>
 </div>
 <pre data-lang="yaml"><code># A21: un chat propio con un modelo chico. Solo Nginx publica un puerto, y solo en 127.0.0.1.
+# Sin .env se usan contraseñas de laboratorio (lab-chat y lab-app): sirven porque la base no publica puerto.
 name: a21-chat
 
 services:
@@ -505,9 +506,9 @@ services:
     image: postgres:18.7
     environment:
       POSTGRES_USER: chat
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?falta en .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lab-chat}
       POSTGRES_DB: chat
-      CHAT_APP_PASSWORD: ${CHAT_APP_PASSWORD:?falta en .env}
+      CHAT_APP_PASSWORD: ${CHAT_APP_PASSWORD:-lab-app}
     volumes:
       - ./db/init:/docker-entrypoint-initdb.d:ro
       - pg-datos:/var/lib/postgresql
@@ -517,14 +518,17 @@ services:
       timeout: 3s
       retries: 20
 
-  pgbouncer:
-    # (2)
+  pgbouncer:</code></pre>
+<ol class="code-key">
+  <li>Imágenes con versión fija. El volumen de PostgreSQL 18 se monta en <code>/var/lib/postgresql</code>.</li>
+</ol>
+<pre data-lang="yaml"><code>    # (1)
     image: edoburu/pgbouncer:v1.26.2-p0
     environment:
       DB_HOST: postgres
       DB_NAME: chat
       DB_USER: chat_app
-      DB_PASSWORD: ${CHAT_APP_PASSWORD:?falta en .env}
+      DB_PASSWORD: ${CHAT_APP_PASSWORD:-lab-app}
       AUTH_TYPE: scram-sha-256
       POOL_MODE: transaction
       DEFAULT_POOL_SIZE: "4"
@@ -539,12 +543,8 @@ services:
       timeout: 3s
       retries: 20
 
-  ollama:</code></pre>
-<ol class="code-key">
-  <li>Imágenes con versión fija. El volumen de PostgreSQL 18 se monta en <code>/var/lib/postgresql</code>.</li>
-  <li><code>POOL_MODE: transaction</code>: una conexión real se presta solo mientras dura la transacción. <code>MAX_PREPARED_STATEMENTS</code> deja que el driver de Java use sentencias preparadas en ese modo <span class="badge badge--doc">Documentado</span>.</li>
-</ol>
-<pre data-lang="yaml"><code>    # (1)
+  ollama:
+    # (2)
     image: ollama/ollama:0.40.26
     environment:
       # Dos generaciones a la vez: la de la persona y una de fondo (título o resumen).
@@ -558,12 +558,16 @@ services:
       timeout: 5s
       retries: 12
 
-  chat:
-    # (2)
+  chat:</code></pre>
+<ol class="code-key">
+  <li><code>POOL_MODE: transaction</code>: una conexión real se presta solo mientras dura la transacción. <code>MAX_PREPARED_STATEMENTS</code> deja que el driver de Java use sentencias preparadas en ese modo <span class="badge badge--doc">Documentado</span>.</li>
+  <li><code>OLLAMA_NUM_PARALLEL=2</code>: dos generaciones a la vez <span class="badge badge--doc">Documentado</span>. Una es la de la persona y otra puede ser un título o un resumen. <code>KEEP_ALIVE</code> deja el modelo en memoria entre mensajes.</li>
+</ol>
+<pre data-lang="yaml"><code>    # (1)
     build: ./chat
     environment:
-      DB_APP_PASSWORD: ${CHAT_APP_PASSWORD:?falta en .env}
-      DB_OWNER_PASSWORD: ${POSTGRES_PASSWORD:?falta en .env}
+      DB_APP_PASSWORD: ${CHAT_APP_PASSWORD:-lab-app}
+      DB_OWNER_PASSWORD: ${POSTGRES_PASSWORD:-lab-chat}
       CHAT_MODEL: ${CHAT_MODEL:-qwen2.5:0.5b}
     depends_on:
       pgbouncer:
@@ -571,12 +575,8 @@ services:
       ollama:
         condition: service_healthy
     healthcheck:
-      # La imagen de Java no trae curl: bash abre el puerto TCP y eso basta.</code></pre>
-<ol class="code-key">
-  <li><code>OLLAMA_NUM_PARALLEL=2</code>: dos generaciones a la vez <span class="badge badge--doc">Documentado</span>. Una es la de la persona y otra puede ser un título o un resumen. <code>KEEP_ALIVE</code> deja el modelo en memoria entre mensajes.</li>
-  <li>La contraseña de aplicación y la del dueño son distintas: la segunda solo la usa Flyway.</li>
-</ol>
-<pre data-lang="yaml"><code>      # (1)
+      # La imagen de Java no trae curl: bash abre el puerto TCP y eso basta.
+      # (2)
       test: ["CMD", "bash", "-c", "exec 3&lt;&gt;/dev/tcp/127.0.0.1/8080"]
       interval: 5s
       timeout: 3s
@@ -595,8 +595,12 @@ services:
 
   nginx:
     image: nginx:1.30.9-alpine
-    ports:
-      # (2)
+    ports:</code></pre>
+<ol class="code-key">
+  <li>La contraseña de aplicación y la del dueño son distintas: la segunda solo la usa Flyway.</li>
+  <li>La imagen <code>jre-noble</code> de Temurin no trae <code>curl</code>. Abrir el puerto con <code>/dev/tcp</code> de bash alcanza para saber que la aplicación arrancó.</li>
+</ol>
+<pre data-lang="yaml"><code>      # (1)
       - "127.0.0.1:8021:80"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
@@ -614,13 +618,13 @@ volumes:
   pg-datos:
   ollama-modelos:</code></pre>
 <ol class="code-key">
-  <li>La imagen <code>jre-noble</code> de Temurin no trae <code>curl</code>. Abrir el puerto con <code>/dev/tcp</code> de bash alcanza para saber que la aplicación arrancó.</li>
   <li>La única puerta, y solo para tu máquina.</li>
 </ol>
 <details class="solution file-full" data-toc="skip">
   <summary>Ver compose.yaml completo, sin marcas, para copiar</summary>
   <div class="solution-body">
 <pre data-lang="yaml" data-file="compose.yaml"><code># A21: un chat propio con un modelo chico. Solo Nginx publica un puerto, y solo en 127.0.0.1.
+# Sin .env se usan contraseñas de laboratorio (lab-chat y lab-app): sirven porque la base no publica puerto.
 name: a21-chat
 
 services:
@@ -628,9 +632,9 @@ services:
     image: postgres:18.7
     environment:
       POSTGRES_USER: chat
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?falta en .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lab-chat}
       POSTGRES_DB: chat
-      CHAT_APP_PASSWORD: ${CHAT_APP_PASSWORD:?falta en .env}
+      CHAT_APP_PASSWORD: ${CHAT_APP_PASSWORD:-lab-app}
     volumes:
       - ./db/init:/docker-entrypoint-initdb.d:ro
       - pg-datos:/var/lib/postgresql
@@ -646,7 +650,7 @@ services:
       DB_HOST: postgres
       DB_NAME: chat
       DB_USER: chat_app
-      DB_PASSWORD: ${CHAT_APP_PASSWORD:?falta en .env}
+      DB_PASSWORD: ${CHAT_APP_PASSWORD:-lab-app}
       AUTH_TYPE: scram-sha-256
       POOL_MODE: transaction
       DEFAULT_POOL_SIZE: "4"
@@ -678,8 +682,8 @@ services:
   chat:
     build: ./chat
     environment:
-      DB_APP_PASSWORD: ${CHAT_APP_PASSWORD:?falta en .env}
-      DB_OWNER_PASSWORD: ${POSTGRES_PASSWORD:?falta en .env}
+      DB_APP_PASSWORD: ${CHAT_APP_PASSWORD:-lab-app}
+      DB_OWNER_PASSWORD: ${POSTGRES_PASSWORD:-lab-chat}
       CHAT_MODEL: ${CHAT_MODEL:-qwen2.5:0.5b}
     depends_on:
       pgbouncer:
@@ -861,7 +865,7 @@ target/</code></pre>
 *.conf text eol=lf
 *.yaml text eol=lf</code></pre>
 <div class="file-card" data-where="chat postgres ollama">
-  <h4 class="file-card-path" id="archivo-env-example">.env.example<span class="file-card-size">6 líneas</span></h4>
+  <h4 class="file-card-path" id="archivo-env-example">.env.example<span class="file-card-size">7 líneas</span></h4>
   <dl class="file-card-rows">
     <div><dt>Qué hace</dt><dd>Plantilla de variables, sin secretos.</dd></div>
     <div><dt>Quién lo usa</dt><dd>Tú: la copias a <code>.env</code>.</dd></div>
@@ -869,10 +873,11 @@ target/</code></pre>
     <div><dt>Qué sale</dt><dd>Dos contraseñas y el nombre del modelo.</dd></div>
   </dl>
 </div>
-<pre data-lang="bash" data-file=".env.example"><code># Copia este archivo a .env y pon una contraseña distinta en cada línea: openssl rand -hex 16
+<pre data-lang="bash" data-file=".env.example"><code># Opcional. Sin .env, compose usa las contraseñas de laboratorio lab-chat y lab-app.
+# Para cambiarlas, copia este archivo a .env y pon una distinta en cada línea: openssl rand -hex 16
 # Sin ":" ni "@" ni ",": van dentro de URLs. .env nunca se sube al repositorio.
-POSTGRES_PASSWORD=
-CHAT_APP_PASSWORD=
+POSTGRES_PASSWORD=lab-chat
+CHAT_APP_PASSWORD=lab-app
 # El modelo que descarga y usa Ollama. Cámbialo por uno más grande si tu equipo aguanta.
 CHAT_MODEL=qwen2.5:0.5b</code></pre>
 <div class="file-card" data-where="postgres">
@@ -1216,7 +1221,7 @@ public record ChatProps(
 }</code></pre>
 <aside class="callout callout--try">
   <p class="callout-label">Pruébalo ahora</p>
-<pre data-lang="bash"><code>cp .env.example .env   # y completa las dos contraseñas
+<pre data-lang="bash"><code>cp .env.example .env   # opcional: sin .env valen las mismas contraseñas de laboratorio
 docker compose up -d postgres pgbouncer ollama
 docker compose exec ollama ollama pull qwen2.5:0.5b
 docker compose ps</code></pre>

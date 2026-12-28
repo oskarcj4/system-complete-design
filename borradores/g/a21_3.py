@@ -83,7 +83,7 @@ def paso_modelo():
         java("ChatApplication.java", "chat", "Arranca el servicio.", "Java.", "La configuración.", "La aplicación, con tareas programadas activadas."),
         java("ChatProps.java", "chat", "Las propiedades <code>chat.*</code> con tipos.", "Los pasos 4 y 5.", "<code>application.yaml</code>.", "El presupuesto de entrada: 1&#8239;436 tokens."),
     ]
-    after = callout("try", "Pruébalo ahora", code("bash", 'cp .env.example .env   # y completa las dos contraseñas\ndocker compose up -d postgres pgbouncer ollama\ndocker compose exec ollama ollama pull qwen2.5:0.5b\ndocker compose ps') + "<p>Los tres servicios deben aparecer como <code>healthy</code>. La descarga del modelo queda en el volumen <code>ollama-modelos</code> y no se repite.</p>")
+    after = callout("try", "Pruébalo ahora", code("bash", 'cp .env.example .env   # opcional: sin .env valen las mismas contraseñas de laboratorio\ndocker compose up -d postgres pgbouncer ollama\ndocker compose exec ollama ollama pull qwen2.5:0.5b\ndocker compose ps') + "<p>Los tres servicios deben aparecer como <code>healthy</code>. La descarga del modelo queda en el volumen <code>ollama-modelos</code> y no se repite.</p>")
     return step("paso-modelo", 2, "El modelo, la base y la configuración", fig, dec, files, after)
 
 
