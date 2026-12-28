@@ -180,9 +180,9 @@ CREATE TABLE shop_inbox (
 -- ---------- Datos del laboratorio ----------
 -- Las claves de API son tk_demo_norte y tk_demo_sur: solo sirven aquí. En la base queda su SHA-256.
 INSERT INTO merchants VALUES
-  (1, 'Tienda Norte', sha256('tk_demo_norte'::bytea), 350, 'http://tienda:8080/webhooks/pasarela',
+  (1, 'Tienda Norte', sha256('tk_demo_norte'::bytea), 350, 'http://tienda:8080/webhooks/pasarela/1',
    'secreto-de-laboratorio-tienda-norte-0001'),
-  (2, 'Librería Sur', sha256('tk_demo_sur'::bytea), 290, 'http://tienda:8080/webhooks/pasarela',
+  (2, 'Librería Sur', sha256('tk_demo_sur'::bytea), 290, 'http://tienda:8080/webhooks/pasarela/2',
    'secreto-de-laboratorio-libreria-sur-0002');
 INSERT INTO accounts VALUES
   ('provider', 'asset', NULL),            -- lo que Stripe nos debe
@@ -193,7 +193,8 @@ INSERT INTO accounts VALUES
 -- ---------- Permisos: mínimo privilegio. Nadie, salvo el dueño, borra. ----------
 GRANT USAGE ON SCHEMA public TO pasarela_api, pasarela_worker, pasarela_tienda;
 GRANT SELECT ON merchants, accounts TO pasarela_api, pasarela_worker;
-GRANT SELECT ON merchants TO pasarela_tienda;
+-- La tienda solo necesita el secreto para verificar firmas, no el resto de la fila.
+GRANT SELECT (id, webhook_secret) ON merchants TO pasarela_tienda;
 GRANT SELECT, INSERT, UPDATE ON payments TO pasarela_api, pasarela_worker;
 GRANT SELECT, INSERT ON ledger_tx, ledger_entries TO pasarela_api, pasarela_worker;
 GRANT SELECT, INSERT, UPDATE ON idempotency_keys TO pasarela_api;
