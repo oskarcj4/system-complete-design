@@ -451,6 +451,429 @@ app:
     background: true</code></pre>
 <p>Cada experimento de esta guía es una variable de entorno delante de <code>docker compose up</code>: no tienes que tocar ningún archivo para romper nada.</p>
 
+<h2 id="paso-a-paso">Paso a paso</h2>
+<h3 id="paso-servicios">Paso 1. Los servicios</h3>
+<p>Con el <code>compose.yaml</code>, el <code>Dockerfile</code> y el <code>application.yaml</code> de arriba ya tienes la infraestructura. Antes de escribir Java, levanta solo la base, el pooler y Redis:</p>
+<pre data-lang="bash"><code>docker compose up -d postgres pgbouncer redis
+docker compose ps</code></pre>
+<p>Los tres tienen que aparecer como <code>healthy</code>. La aplicación llega a PostgreSQL por PgBouncer en <a href="../modules/m05-bases-de-datos.html#pool">modo transaction</a>; Flyway va directo, porque las migraciones usan cosas que viven en la sesión.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 196" role="img" aria-labelledby="fa173t fa173d">
+<title id="fa173t">El orden de arranque</title>
+<desc id="fa173d">PostgreSQL arranca primero; PgBouncer espera a que responda. La aplicación espera a PgBouncer y a Redis, aplica las migraciones y recién entonces responde 200 en /health.</desc>
+<defs><marker id="fa173a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" x="20" y="24" width="140" height="56" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="90" y="48" text-anchor="middle">postgres</text><text class="dg-tiny dg-mono" x="90" y="64" text-anchor="middle">pg_isready</text>
+<rect class="dg-layer" x="210" y="24" width="140" height="56" rx="8" style="--c: var(--l-queue)"/><text class="dg-label" x="280" y="48" text-anchor="middle">pgbouncer</text><text class="dg-tiny dg-mono" x="280" y="64" text-anchor="middle">pg_isready</text>
+<rect class="dg-layer" x="210" y="100" width="140" height="56" rx="8" style="--c: var(--l-cache)"/><text class="dg-label" x="280" y="124" text-anchor="middle">redis</text><text class="dg-tiny dg-mono" x="280" y="140" text-anchor="middle">redis-cli ping</text>
+<rect class="dg-layer" x="420" y="62" width="150" height="56" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="495" y="86" text-anchor="middle">app: Flyway</text><text class="dg-tiny dg-mono" x="495" y="102" text-anchor="middle">V1, V2</text>
+<rect class="dg-layer" x="620" y="62" width="130" height="56" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="685" y="86" text-anchor="middle">/health 200</text><text class="dg-tiny dg-mono" x="685" y="102" text-anchor="middle">lista</text>
+<path class="dg-edge" d="M162 52 H206" marker-end="url(#fa173a)"/>
+<path class="dg-edge" d="M352 52 H386 V78 H416" marker-end="url(#fa173a)"/>
+<path class="dg-edge" d="M352 128 H386 V104 H416" marker-end="url(#fa173a)"/>
+<path class="dg-edge" d="M572 90 H616" marker-end="url(#fa173a)"/>
+<text class="dg-small" x="385" y="180" text-anchor="middle">Cada flecha es un depends_on con condition: service_healthy.</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.3.</b> Nadie arranca antes de que su dependencia conteste de verdad.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd><code>postgis/postgis</code> en lugar de instalar la extensión sobre <code>postgres</code>: la imagen ya trae las librerías de la misma versión.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Una base especializada en geografía. PostGIS comparte transacciones, claves foráneas y copias de seguridad con el resto de tus datos.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>El paso de una versión mayor de PostgreSQL o de PostGIS no es cambiar el tag: el volumen guarda el formato anterior. En el laboratorio, <code>docker compose down -v</code> y a empezar de nuevo.</dd></div>
+</dl>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/CercaApplication.java"><code>package lab.cerca;
+
+import java.time.Clock;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
+import org.springframework.context.annotation.Bean;
+import org.springframework.scheduling.annotation.EnableScheduling;
+
+@SpringBootApplication
+@ConfigurationPropertiesScan
+@EnableScheduling
+public class CercaApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(CercaApplication.class, args);
+    }
+
+    // Todo el tiempo sale de aquí: las pruebas lo cambian por un reloj que se adelanta a mano.
+    @Bean
+    Clock clock() {
+        return Clock.systemUTC();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/AppProps.java"><code>package lab.cerca;
+
+import java.time.Duration;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@ConfigurationProperties("app")
+public record AppProps(Area area, Drivers drivers, History history) {
+
+    public record Area(boolean check, double minLat, double maxLat, double minLon, double maxLon) {}
+
+    public record Drivers(Duration ttl, boolean ghostFilter, Duration sweepEvery) {}
+
+    public record History(String writer, int threads, int capacity, int batchSize,
+                          Duration flushEvery, boolean background) {}
+}</code></pre>
+<h3 id="paso-postgis">Paso 2. El esquema: geography y longitud primero</h3>
+<p>PostGIS tiene dos tipos para lo mismo. <code>geometry</code> trata las coordenadas como un plano: las distancias salen en la unidad de las coordenadas, que con latitud y longitud son grados, y un grado de longitud no mide lo mismo en Bogotá que en Oslo. <code>geography</code> las trata como puntos sobre la Tierra: las distancias salen en metros <span class="badge badge--doc">Documentado</span>.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 196" role="img" aria-labelledby="fa174t fa174d">
+<title id="fa174t">El orden de las coordenadas</title>
+<desc id="fa174d">La gente escribe latitud y después longitud. PostGIS y Redis piden longitud primero. Invertidas, las coordenadas de Bogotá siguen siendo un punto válido del planeta.</desc>
+<defs><marker id="fa174a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-group" x="20" y="24" text-anchor="start">Como se escribe: latitud, longitud</text>
+<rect class="dg-box" x="20" y="36" width="340" height="50" rx="8"/>
+<text class="dg-label dg-mono" x="190" y="66" text-anchor="middle">(4.65, -74.06)  Bogotá</text>
+<text class="dg-group" x="20" y="118" text-anchor="start">Como lo pide la base: X, Y = longitud, latitud</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="20" y="130" width="340" height="50" rx="8"/>
+<text class="dg-label dg-mono" x="190" y="160" text-anchor="middle">ST_MakePoint(-74.06, 4.65)</text>
+<rect class="dg-warnbox" x="410" y="36" width="340" height="144" rx="8"/>
+<text class="dg-tiny dg-mono" x="426" y="62" text-anchor="start">Invertidas: ST_MakePoint(4.65, -74.06)</text>
+<text class="dg-small" x="426" y="90" text-anchor="start">longitud 4.65, latitud -74.06: un punto</text>
+<text class="dg-small" x="426" y="110" text-anchor="start">válido, cerca de la Antártida.</text>
+<text class="dg-small" x="426" y="140" text-anchor="start">Ni el tipo ni el rango lo detectan.</text>
+<text class="dg-small" x="426" y="162" text-anchor="start">Solo la zona de servicio.</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.4.</b> El error no da ningún aviso: en Bogotá, las dos coordenadas invertidas siguen dentro de los rangos válidos.</figcaption>
+</figure>
+<pre data-lang="sql" data-file="src/main/resources/db/migration/V1__cerca.sql"><code>CREATE EXTENSION IF NOT EXISTS postgis;
+
+-- Los lugares no se mueven. geography: las distancias salen en metros, sobre la Tierra.
+CREATE TABLE places (
+    id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name      text   NOT NULL,
+    category  text   NOT NULL,
+    pos       geography(Point, 4326) NOT NULL,
+    -- Longitud (X) primero y latitud (Y) después. La caja rechaza las dos coordenadas invertidas.
+    CONSTRAINT places_in_area CHECK (
+        ST_X(pos::geometry) BETWEEN -74.25 AND -73.98
+        AND ST_Y(pos::geometry) BETWEEN 4.45 AND 4.85)
+);
+CREATE INDEX places_pos_gist ON places USING gist (pos);
+
+-- Las geocercas: polígonos que responden "en qué zona cae este punto".
+CREATE TABLE zones (
+    id    integer PRIMARY KEY,
+    name  text    NOT NULL,
+    area  geography(Polygon, 4326) NOT NULL
+);
+CREATE INDEX zones_area_gist ON zones USING gist (area);
+
+CREATE TABLE drivers (
+    id    integer PRIMARY KEY,
+    name  text    NOT NULL
+);
+
+-- La última posición conocida de cada repartidor. Es el respaldo cuando Redis no contesta.
+CREATE TABLE driver_last (
+    driver_id    integer     PRIMARY KEY REFERENCES drivers (id),
+    pos          geography(Point, 4326) NOT NULL,
+    recorded_at  timestamptz NOT NULL
+);
+CREATE INDEX driver_last_pos_gist ON driver_last USING gist (pos);
+
+-- El recorrido. La clave primaria hace que reintentar un lote no duplique nada.
+CREATE TABLE driver_history (
+    driver_id    integer     NOT NULL REFERENCES drivers (id),
+    recorded_at  timestamptz NOT NULL,
+    pos          geography(Point, 4326) NOT NULL,
+    PRIMARY KEY (driver_id, recorded_at)
+);</code></pre>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 276" role="img" aria-labelledby="fa175t fa175d">
+<title id="fa175t">Las cinco tablas</title>
+<desc id="fa175d">places y zones guardan puntos y polígonos con índices GiST. driver_last tiene una fila por repartidor con su última posición, y driver_history una fila por cada posición. Las dos apuntan a drivers.</desc>
+<defs><marker id="fa175a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-db)" x="20" y="16" width="230" height="108" rx="8"/><text class="dg-group" x="32" y="38" text-anchor="start">places</text><text class="dg-tiny dg-mono" x="32" y="60" text-anchor="start">id  PK</text><text class="dg-tiny dg-mono" x="32" y="78" text-anchor="start">name, category</text><text class="dg-tiny dg-mono" x="32" y="96" text-anchor="start">pos  geography(Point)</text><text class="dg-tiny dg-mono" x="32" y="114" text-anchor="start">GiST (pos)</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="20" y="146" width="230" height="108" rx="8"/><text class="dg-group" x="32" y="168" text-anchor="start">zones</text><text class="dg-tiny dg-mono" x="32" y="190" text-anchor="start">id  PK</text><text class="dg-tiny dg-mono" x="32" y="208" text-anchor="start">name</text><text class="dg-tiny dg-mono" x="32" y="226" text-anchor="start">area  geography(Polygon)</text><text class="dg-tiny dg-mono" x="32" y="244" text-anchor="start">GiST (area)</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="260" y="16" width="230" height="72" rx="8"/><text class="dg-group" x="272" y="38" text-anchor="start">drivers</text><text class="dg-tiny dg-mono" x="272" y="60" text-anchor="start">id  PK</text><text class="dg-tiny dg-mono" x="272" y="78" text-anchor="start">name</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="520" y="16" width="230" height="108" rx="8"/><text class="dg-group" x="532" y="38" text-anchor="start">driver_last</text><text class="dg-tiny dg-mono" x="532" y="60" text-anchor="start">driver_id  PK, FK</text><text class="dg-tiny dg-mono" x="532" y="78" text-anchor="start">pos  geography(Point)</text><text class="dg-tiny dg-mono" x="532" y="96" text-anchor="start">recorded_at</text><text class="dg-tiny dg-mono" x="532" y="114" text-anchor="start">GiST (pos)</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="520" y="146" width="230" height="90" rx="8"/><text class="dg-group" x="532" y="168" text-anchor="start">driver_history</text><text class="dg-tiny dg-mono" x="532" y="190" text-anchor="start">driver_id  PK, FK</text><text class="dg-tiny dg-mono" x="532" y="208" text-anchor="start">recorded_at  PK</text><text class="dg-tiny dg-mono" x="532" y="226" text-anchor="start">pos  geography(Point)</text>
+<path class="dg-edge" d="M520 52 H492" marker-end="url(#fa175a)"/>
+<path class="dg-edge" d="M520 180 H505 V68 H492" marker-end="url(#fa175a)"/>
+</svg>
+</div>
+<figcaption><b>Figura A17.5.</b> Lo que no se mueve (lugares y zonas), lo que se sobrescribe (<code>driver_last</code>) y lo que solo crece (<code>driver_history</code>).</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd><code>geography(Point, 4326)</code>. 4326 es el sistema WGS&#8239;84, el de los GPS.</dd></div>
+<div><dt>Lo que descartas</dt><dd><code>geometry</code> con una proyección local en metros. Es más rápida y tiene muchas más funciones, pero sirve para una ciudad o una región, y hay que transformar al entrar y al salir.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>El <code>CHECK</code> convierte a <code>geometry</code> solo para leer X e Y. Fíjate que cuida <code>places</code>: las tablas de repartidores se protegen en la API, y el paso 7 muestra qué hace el escritor cuando una fila no entra.</dd></div>
+</dl>
+<pre data-lang="sql" data-file="src/main/resources/db/migration/V2__datos.sql"><code>-- 200 repartidores y cuatro zonas de Bogotá, dibujadas a ojo para el laboratorio.
+INSERT INTO drivers (id, name)
+SELECT n, 'Repartidor ' || n FROM generate_series(1, 200) AS n;
+
+-- Cada anillo empieza y termina en el mismo punto, y cada par es "longitud latitud".
+INSERT INTO zones (id, name, area) VALUES
+  (1, 'Chapinero',   'SRID=4326;POLYGON((-74.070 4.630, -74.045 4.630, -74.045 4.670, -74.070 4.670, -74.070 4.630))'),
+  (2, 'Usaquén',     'SRID=4326;POLYGON((-74.055 4.670, -74.020 4.670, -74.020 4.740, -74.055 4.740, -74.055 4.670))'),
+  (3, 'Centro',      'SRID=4326;POLYGON((-74.090 4.590, -74.060 4.590, -74.060 4.630, -74.090 4.630, -74.090 4.590))'),
+  (4, 'Teusaquillo', 'SRID=4326;POLYGON((-74.100 4.630, -74.070 4.630, -74.070 4.660, -74.100 4.660, -74.100 4.630))');</code></pre>
+<p>Los lugares no van en una migración, para que las pruebas empiecen con la tabla vacía. Se siembran con un script cuando la aplicación ya creó las tablas, en el paso 9:</p>
+<pre data-lang="sql" data-file="scripts/sembrar.sql"><code>-- 20 000 lugares repartidos al azar por la zona de servicio. setseed: cada corrida genera los mismos.
+SELECT setseed(0.17);
+TRUNCATE places RESTART IDENTITY;
+INSERT INTO places (name, category, pos)
+SELECT 'Lugar ' || n,
+       (ARRAY['restaurante', 'farmacia', 'mercado', 'tienda'])[1 + (n % 4)],
+       ST_SetSRID(ST_MakePoint(-74.15 + random() * 0.13,     -- longitud
+                               4.55 + random() * 0.20),      -- latitud
+                  4326)::geography
+FROM generate_series(1, 20000) AS n;
+ANALYZE places;</code></pre>
+<pre data-lang="bash" data-file="scripts/psql.sh"><code>#!/bin/sh
+# psql dentro del contenedor de la base. Sin argumentos abre la consola; con ellos, los pasa a psql.
+if [ "$#" -eq 0 ]; then
+  docker compose exec postgres psql -U app -d app
+else
+  docker compose exec -T postgres psql -U app -d app "$@"
+fi</code></pre>
+<h3 id="paso-cercanos">Paso 3. Los más cercanos y lo que hay en un radio</h3>
+<p>Son dos preguntas distintas. "Los 5 más cercanos" siempre devuelve 5, aunque el quinto esté a 3 km. "Todo a menos de 500 m" puede devolver ninguno o mil. La primera se escribe con el operador de distancia <code>&lt;-&gt;</code> en el <code>ORDER BY</code> y la segunda, con <code>ST_DWithin</code> en el <code>WHERE</code>. Las dos usan el índice GiST.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 240" role="img" aria-labelledby="fa176t fa176d">
+<title id="fa176t">Cómo un índice GiST encuentra los más cercanos</title>
+<desc id="fa176d">Los puntos se agrupan en cajas y el árbol guarda la caja de cada rama. Para los más cercanos se abren primero las cajas a menor distancia, y las que están más lejos que los resultados ya encontrados no se abren.</desc>
+<defs><marker id="fa176a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-group" x="20" y="22" text-anchor="start">Puntos en el mapa, agrupados en cajas</text>
+<rect class="dg-box" x="20" y="34" width="340" height="190" rx="8"/>
+<rect class="dg-frame" x="36" y="50" width="140" height="80" rx="4"/>
+<rect class="dg-frame" x="190" y="118" width="154" height="92" rx="4"/>
+<text class="dg-tiny" x="44" y="66" text-anchor="start">caja A</text>
+<text class="dg-tiny" x="198" y="134" text-anchor="start">caja B</text>
+<circle class="dg-arrow" cx="60" cy="90" r="4"/>
+<circle class="dg-arrow" cx="100" cy="112" r="4"/>
+<circle class="dg-arrow" cx="150" cy="80" r="4"/>
+<circle class="dg-arrow" cx="215" cy="160" r="4"/>
+<circle class="dg-arrow" cx="270" cy="190" r="4"/>
+<circle class="dg-arrow" cx="320" cy="150" r="4"/>
+<circle class="dg-warnbox" cx="122" cy="96" r="7"/>
+<text class="dg-tiny" x="122" y="150" text-anchor="middle">tú</text>
+<text class="dg-group" x="400" y="22" text-anchor="start">El árbol GiST</text>
+<rect class="dg-layer" x="515" y="40" width="120" height="44" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="575" y="67" text-anchor="middle">raíz</text>
+<rect class="dg-layer" x="430" y="130" width="120" height="44" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="490" y="157" text-anchor="middle">caja A</text>
+<rect class="dg-layer" x="600" y="130" width="120" height="44" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="660" y="157" text-anchor="middle">caja B</text>
+<path class="dg-edge" d="M545 86 L495 126" marker-end="url(#fa176a)"/>
+<path class="dg-edge" d="M605 86 L655 126" marker-end="url(#fa176a)"/>
+<text class="dg-tiny" x="490" y="196" text-anchor="middle">se abre primero</text>
+<text class="dg-tiny" x="660" y="196" text-anchor="middle">quizá ni se abre</text>
+<text class="dg-small" x="400" y="224" text-anchor="start">Para k = 1 basta abrir A si B queda más lejos.</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.6.</b> El índice no guarda distancias: guarda cajas. La distancia a una caja es un piso de la distancia a todo lo que contiene.</figcaption>
+</figure>
+<p>Tres detalles de <code>&lt;-&gt;</code> que la documentación dice y que se pasan por alto <span class="badge badge--doc">Documentado</span>: el índice solo entra cuando el operador está en el <code>ORDER BY</code>; uno de los dos lados tiene que ser una constante, no el resultado de una subconsulta o una CTE; y con <code>geography</code> ordena midiendo sobre una esfera, mientras que <code>ST_Distance</code> mide sobre el elipsoide. Por eso, entre dos lugares casi a la misma distancia, el número <code>meters</code> podría no salir estrictamente creciente.</p>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/geo/GeoPoint.java"><code>package lab.cerca.geo;
+
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.NotNull;
+
+/** Un punto como lo escribe la gente: latitud y longitud. PostGIS y Redis lo piden al revés. */
+public record GeoPoint(
+        @NotNull @DecimalMin("-90") @DecimalMax("90") Double lat,
+        @NotNull @DecimalMin("-180") @DecimalMax("180") Double lon) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/geo/ServiceArea.java"><code>package lab.cerca.geo;
+
+import lab.cerca.AppProps;
+import org.springframework.stereotype.Component;
+
+/** La única defensa contra las coordenadas invertidas: en el planeta, casi siempre son válidas. */
+@Component
+public class ServiceArea {
+
+    private final AppProps.Area area;
+
+    ServiceArea(AppProps props) {
+        this.area = props.area();
+    }
+
+    public void require(GeoPoint p) {
+        if (area.check() &amp;&amp; !contains(p)) {
+            throw new OutOfAreaException(p);
+        }
+    }
+
+    boolean contains(GeoPoint p) {
+        return p.lat() &gt;= area.minLat() &amp;&amp; p.lat() &lt;= area.maxLat()
+                &amp;&amp; p.lon() &gt;= area.minLon() &amp;&amp; p.lon() &lt;= area.maxLon();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/geo/OutOfAreaException.java"><code>package lab.cerca.geo;
+
+public class OutOfAreaException extends RuntimeException {
+
+    public OutOfAreaException(GeoPoint p) {
+        super("(lat " + p.lat() + ", lon " + p.lon() + ") cae fuera de la zona de servicio");
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/places/NearbyPlace.java"><code>package lab.cerca.places;
+
+public record NearbyPlace(long id, String name, String category, double meters) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/places/PlaceRepository.java"><code>package lab.cerca.places;
+
+import java.util.List;
+
+import lab.cerca.geo.GeoPoint;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class PlaceRepository {
+
+    // El punto se arma dentro de la consulta: longitud primero. No lo saques a una CTE ni a una
+    // subconsulta: con &lt;-&gt;, el índice solo se usa si ese lado es una constante.
+    private static final String POINT = "ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography";
+
+    static final String NEAREST = """
+            SELECT id, name, category, ST_Distance(pos, %1$s) AS meters
+            FROM places
+            ORDER BY pos &lt;-&gt; %1$s
+            LIMIT :k
+            """.formatted(POINT);
+
+    static final String WITHIN = """
+            SELECT id, name, category, ST_Distance(pos, %1$s) AS meters
+            FROM places
+            WHERE ST_DWithin(pos, %1$s, :radius)
+            ORDER BY meters, id
+            LIMIT :limit
+            """.formatted(POINT);
+
+    static final String ZONES_AT = """
+            SELECT id, name
+            FROM zones
+            WHERE ST_Covers(area, %s)
+            ORDER BY id
+            """.formatted(POINT);
+
+    private final JdbcClient jdbc;
+
+    PlaceRepository(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public List&lt;NearbyPlace&gt; nearest(GeoPoint p, int k) {
+        return jdbc.sql(NEAREST)
+                .param("lon", p.lon()).param("lat", p.lat()).param("k", k)
+                .query(NearbyPlace.class).list();
+    }
+
+    public List&lt;NearbyPlace&gt; within(GeoPoint p, double radius, int limit) {
+        return jdbc.sql(WITHIN)
+                .param("lon", p.lon()).param("lat", p.lat())
+                .param("radius", radius).param("limit", limit)
+                .query(NearbyPlace.class).list();
+    }
+
+    public List&lt;Zone&gt; zonesAt(GeoPoint p) {
+        return jdbc.sql(ZONES_AT)
+                .param("lon", p.lon()).param("lat", p.lat())
+                .query(Zone.class).list();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/places/PlaceController.java"><code>package lab.cerca.places;
+
+import java.util.List;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import lab.cerca.geo.GeoPoint;
+import lab.cerca.geo.ServiceArea;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class PlaceController {
+
+    private final PlaceRepository places;
+    private final ServiceArea area;
+
+    PlaceController(PlaceRepository places, ServiceArea area) {
+        this.places = places;
+        this.area = area;
+    }
+
+    @GetMapping("/api/places/nearest")
+    List&lt;NearbyPlace&gt; nearest(@Valid GeoPoint at,
+                              @RequestParam(defaultValue = "5") @Min(1) @Max(50) int k) {
+        area.require(at);
+        return places.nearest(at, k);
+    }
+
+    @GetMapping("/api/places/within")
+    List&lt;NearbyPlace&gt; within(@Valid GeoPoint at,
+                             @RequestParam(defaultValue = "500") @Min(1) @Max(5000) int radius,
+                             @RequestParam(defaultValue = "50") @Min(1) @Max(200) int limit) {
+        area.require(at);
+        return places.within(at, radius, limit);
+    }
+
+    @GetMapping("/api/zones/at")
+    List&lt;Zone&gt; zonesAt(@Valid GeoPoint at) {
+        area.require(at);
+        return places.zonesAt(at);
+    }
+}</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Un <dfn data-term="query-planner">planner</dfn> que use el índice se consigue escribiendo la consulta como el índice la entiende, y se comprueba con <a href="../modules/m05-bases-de-datos.html#indices-explain">EXPLAIN</a>.</dd></div>
+<div><dt>Lo que descartas</dt><dd><code>WHERE ST_Distance(pos, punto) &lt; 500</code> y <code>ORDER BY ST_Distance(pos, punto)</code>. Dan el mismo resultado leyendo toda la tabla.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un filtro selectivo junto al <code>ORDER BY</code>, como <code>WHERE category = 'farmacia'</code>, obliga al índice a seguir abriendo cajas hasta juntar <em>k</em> que lo cumplan. Con una categoría rara puede recorrerlo casi entero; ahí conviene un índice parcial por categoría.</dd></div>
+</dl>
+<h3 id="paso-geocercas">Paso 4. Geocercas: en qué zona estoy</h3>
+<p>Una geocerca es un polígono con nombre. "¿En qué zona cae este punto?" decide la tarifa, el equipo que atiende o si hay cobertura. Ya está escrita: es <code>ZONES_AT</code> en <code>PlaceRepository</code>, y su ruta es <code>/api/zones/at</code>.</p>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/places/Zone.java"><code>package lab.cerca.places;
+
+public record Zone(int id, String name) {
+}</code></pre>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 188" role="img" aria-labelledby="fa177t fa177d">
+<title id="fa177t">ST_Contains contra ST_Covers</title>
+<desc id="fa177d">ST_Contains no cuenta un punto que cae justo en el borde del polígono y solo existe para geometry. ST_Covers sí lo cuenta y tiene versión para geography.</desc>
+<defs><marker id="fa177a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-group" x="20" y="22" text-anchor="start">ST_Contains (geometry)</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="20" y="36" width="200" height="110" rx="4"/>
+<circle class="dg-arrow" cx="110" cy="90" r="5"/>
+<circle class="dg-warnbox" cx="220" cy="90" r="7"/>
+<text class="dg-tiny" x="110" y="112" text-anchor="middle">dentro: sí</text>
+<text class="dg-tiny" x="234" y="94" text-anchor="start">en el borde: no</text>
+<text class="dg-group" x="400" y="22" text-anchor="start">ST_Covers (geometry y geography)</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="400" y="36" width="200" height="110" rx="4"/>
+<circle class="dg-arrow" cx="490" cy="90" r="5"/>
+<circle class="dg-warnbox" cx="600" cy="90" r="7"/>
+<text class="dg-tiny" x="490" y="112" text-anchor="middle">dentro: sí</text>
+<text class="dg-tiny" x="614" y="94" text-anchor="start">en el borde: sí</text>
+<text class="dg-small" x="20" y="172" text-anchor="start">La diferencia es solo el borde; la que además acepta geography es ST_Covers.</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.7.</b> La documentación de PostGIS recomienda <code>ST_Covers</code>: definición más simple y sin la rareza del borde.</figcaption>
+</figure>
+<p>Los lados de un polígono <code>geography</code> son arcos de círculo máximo, el camino más corto sobre la esfera, no líneas de latitud constante. En una zona de unos kilómetros la diferencia es mínima, pero un punto que creías exactamente en el borde puede caer de un lado. Por eso las pruebas usan puntos claramente dentro o fuera.</p>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd><code>ST_Covers</code> sobre <code>geography</code>, con su índice GiST.</dd></div>
+<div><dt>Lo que descartas</dt><dd><code>ST_Contains(area::geometry, punto::geometry)</code>: funciona, pero la conversión deja sin usar el índice de la columna <code>geography</code> salvo que crees otro sobre la expresión.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Zonas que se superponen o dejan huecos. La consulta devuelve todas las que cubren el punto; decidir cuál gana es una regla del negocio, y conviene escribirla antes de que dos zonas cobren distinto.</dd></div>
+</dl>
+
     </article>
 
     <nav class="pager content" data-project-pager aria-label="Proyecto anterior y siguiente"></nav>
