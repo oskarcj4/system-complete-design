@@ -63,7 +63,7 @@ public class CounterFlusher {
         if (batch == null) {
             return 0;
         }
-        // En orden de id: dos volcados a la vez toman las filas en el mismo orden y no se abrazan.
+        // En orden de id: las filas se bloquean siempre en el mismo orden.
         TreeMap<Long, Long> deltas = new TreeMap<>();
         entries.forEach((id, delta) -> deltas.put(Long.parseLong((String) id), Long.parseLong((String) delta)));
         apply(UUID.fromString((String) batch), deltas);

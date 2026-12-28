@@ -1,0 +1,3152 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A24. Mini Twitter</title>
+<meta name="description" content="Timelines con ids Snowflake, fan-out a sorted sets de Redis por un stream, lectura híbrida para la cuenta famosa y likes con write-behind, en Java y Spring Boot.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/css/tokens.css">
+<link rel="stylesheet" href="../assets/css/layout.css">
+<link rel="stylesheet" href="../assets/css/components.css">
+<link rel="stylesheet" href="../assets/css/projects.css">
+</head>
+<body data-root="../" data-project="a24" class="page-guide">
+<a class="skip-link" href="#contenido">Saltar al contenido</a>
+
+<header class="topbar">
+  <button class="menu-btn" type="button" aria-expanded="false" aria-controls="ruta" aria-label="Abrir la lista de proyectos"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.8"/></svg>Ruta</button>
+  <button class="side-toggle" type="button" aria-controls="ruta" aria-pressed="false" aria-label="Ocultar la barra lateral" title="Ocultar o mostrar la barra lateral"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="1.5" y="2.5" width="15" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.5 2.5v13" stroke="currentColor" stroke-width="1.5"/></svg></button>
+  <a class="brand" href="../index.html">
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path class="bm-line" d="M5 20 L13 12 L21 6" fill="none" stroke-width="2.5" stroke-linecap="round"/><circle class="bm-a" cx="5" cy="20" r="3.5"/><circle class="bm-b" cx="13" cy="12" r="3.2" stroke-width="2.4"/><circle class="bm-c" cx="21" cy="6" r="3.2" stroke-width="2.4"/></svg>
+    <span class="brand-label">Diseño de sistemas reales</span>
+  </a>
+  <nav class="topnav" aria-label="Principal">
+    <a href="../index.html">Curso</a>
+    <a href="../proyectos.html" aria-current="page">Proyectos</a>
+    <a href="../glosario.html">Glosario</a>
+    <span class="top-progress" data-top-progress></span>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="ruta" aria-label="Proyectos">
+    <nav data-project-route></nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <article class="content">
+
+      <header class="title-block">
+        <h1>Mini Twitter</h1>
+        <p class="lead">Un timeline para cien cuentas y una famosa. Publicar guarda una fila y el reparto ocurre después, en un worker que puede morir a la mitad sin que sobre ni falte nada. La famosa no reparte: se mezcla al leer.</p>
+        <dl class="tb-grid">
+          <div><dt>Proyecto</dt><dd>A24</dd></div>
+          <div><dt>Plan</dt><dd>Extra</dd></div>
+          <div><dt>Tiempo estimado</dt><dd>6 a 8 h</dd></div>
+          <div><dt>Módulos</dt><dd>M30</dd></div>
+          <div><dt>Estado</dt><dd data-project-status="a24">Sin empezar</dd></div>
+        </dl>
+      </header>
+<section class="objectives" data-toc="skip" aria-labelledby="obj">
+<h2 class="plain" id="obj">Al terminar podrás</h2>
+<ul>
+<li>Generar ids de 64 bits ordenados por tiempo, con el id de worker alquilado, y decidir qué hacer cuando el reloj retrocede.</li>
+<li>Repartir un tweet a las timelines de Redis con una outbox y un stream, de modo que repetir el reparto no cambie nada.</li>
+<li>Dejar fuera del reparto a la cuenta famosa y mezclar sus tweets al leer.</li>
+<li>Contar likes con write-behind y reparar el contador cuando se pierde.</li>
+<li>Provocar cuatro fallas y explicar con las tablas y las claves de Redis qué pasó en cada una.</li>
+</ul>
+</section>
+<h2 id="excusa">La excusa</h2>
+<p>Cien cuentas y una famosa. Cada una publica textos cortos y abre una pantalla con lo último de quienes sigue. La consulta directa (un <code>JOIN</code> de follows con tweets ordenado por fecha) funciona con cien cuentas, y es la que hay que evitar cuando las lecturas son mucho más frecuentes que las escrituras.</p>
+<p>La alternativa es repartir al escribir: cada tweet se copia, como id, en la lista de cada seguidor. Eso se rompe con una cuenta seguida por millones, así que las famosas quedan fuera del reparto y se mezclan al leer. Es el diseño híbrido de <a href="../modules/m30-twitter.html#hibrido">M30</a>, a escala de laboratorio.</p>
+<p>Las fronteras: todo corre en tu máquina, los puertos quedan en <code>127.0.0.1</code> y no hay autenticación. La cabecera <code>X-User</code> dice quién llama y cualquiera puede mentir en ella. Este proyecto trata del reparto, no de sesiones (eso es A12).</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 280" role="img" aria-labelledby="a24f1t a24f1d">
+<title id="a24f1t">La arquitectura de Mini Twitter</title>
+<desc id="a24f1d">El cliente llama a la api. La api guarda el tweet y su pedido de fan-out en PostgreSQL y lee las timelines de Redis. El worker toma el pedido de la outbox, lo pasa por un stream de Redis, pide los seguidores a PostgreSQL y escribe las timelines.</desc>
+<defs><marker id="a24f1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-client)" x="20" y="110" width="100" height="60" rx="8"/><text class="dg-label" x="70.0" y="136.0" text-anchor="middle">Cliente</text><text class="dg-tiny" x="70.0" y="154.0" text-anchor="middle">curl</text><rect class="dg-layer" style="--c: var(--l-service)" x="180" y="110" width="120" height="60" rx="8"/><text class="dg-label" x="240.0" y="136.0" text-anchor="middle">api</text><text class="dg-tiny" x="240.0" y="154.0" text-anchor="middle">Spring :8080</text><rect class="dg-layer" style="--c: var(--l-db)" x="400" y="20" width="150" height="60" rx="8"/><text class="dg-label" x="475.0" y="46.0" text-anchor="middle">PostgreSQL</text><text class="dg-tiny" x="475.0" y="64.0" text-anchor="middle">tras PgBouncer</text><rect class="dg-layer" style="--c: var(--l-cache)" x="400" y="200" width="150" height="60" rx="8"/><text class="dg-label" x="475.0" y="226.0" text-anchor="middle">Redis</text><text class="dg-tiny" x="475.0" y="244.0" text-anchor="middle">tl:{id}, fanout</text><rect class="dg-layer" style="--c: var(--l-service)" x="630" y="110" width="120" height="60" rx="8"/><text class="dg-label" x="690.0" y="136.0" text-anchor="middle">worker</text><text class="dg-tiny" x="690.0" y="154.0" text-anchor="middle">fan-out</text><path class="dg-edge" d="M122 140 H176" marker-end="url(#a24f1a)"/><path class="dg-edge" d="M262 108 L396 56" marker-end="url(#a24f1a)"/><text class="dg-tiny" x="300" y="62" text-anchor="middle">tweet + outbox</text><path class="dg-edge" d="M262 172 L396 224" marker-end="url(#a24f1a)"/><text class="dg-tiny" x="290" y="222" text-anchor="middle">leer timeline</text><path class="dg-edge" d="M626 120 L554 62" marker-end="url(#a24f1a)"/><text class="dg-tiny" x="636" y="78" text-anchor="start">outbox, seguidores</text><path class="dg-edge" d="M626 162 L554 218" marker-end="url(#a24f1a)"/><text class="dg-tiny" x="636" y="204" text-anchor="start">stream, timelines</text>
+</svg>
+</div>
+<figcaption><b>Figura A24.1.</b> La api escribe el tweet y contesta. El reparto lo hace el worker después.</figcaption>
+</figure>
+<h2 id="endpoints">Los endpoints</h2>
+<div class="table-wrap">
+<table class="t pj-ep">
+<thead><tr><th>Método y ruta</th><th>Qué hace</th><th>Respuestas</th></tr></thead>
+<tbody>
+<tr><td><span class="ep-method" data-m="POST">POST</span><code>/api/users</code></td><td>Crea una cuenta y devuelve su id.</td><td>201, 409</td></tr>
+<tr><td><span class="ep-method" data-m="POST">POST</span><code>/api/tweets</code></td><td>Publica. El reparto ocurre después.</td><td>201, 400, 404, 503</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/api/tweets/{id}</code></td><td>Un tweet con sus likes.</td><td>200, 404</td></tr>
+<tr><td><span class="ep-method" data-m="DELETE">DELETE</span><code>/api/tweets/{id}</code></td><td>Borra un tweet propio.</td><td>204, 404</td></tr>
+<tr><td><span class="ep-method" data-m="PUT">PUT</span><code>/api/follows/{id}</code></td><td>Sigue una cuenta.</td><td>204, 404, 409</td></tr>
+<tr><td><span class="ep-method" data-m="DELETE">DELETE</span><code>/api/follows/{id}</code></td><td>Deja de seguir.</td><td>204</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/api/timeline?before=&amp;limit=</code></td><td>La timeline, del más nuevo al más viejo.</td><td>200</td></tr>
+<tr><td><span class="ep-method" data-m="PUT">PUT</span><code>/api/tweets/{id}/like</code></td><td>Da like. Repetirlo no suma.</td><td>204, 404</td></tr>
+<tr><td><span class="ep-method" data-m="DELETE">DELETE</span><code>/api/tweets/{id}/like</code></td><td>Quita el like.</td><td>204</td></tr>
+<tr><td><span class="ep-method" data-m="POST">POST</span><code>/lab/clock?offsetMs=</code></td><td>Solo del laboratorio: mueve el reloj del generador.</td><td>200</td></tr>
+</tbody>
+</table>
+</div>
+<p>Los ids viajan como texto, porque un número de JavaScript pierde precisión por encima de 2<sup>53</sup> (<a href="../modules/m30-twitter.html#api-ids">M30</a>). La página siguiente de la timeline se pide con <code>before</code> igual al campo <code>next</code>: un cursor por id, no un número de página.</p>
+<h2 id="dependencias">Dependencias</h2>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Dependencia</th><th>Para qué</th></tr></thead>
+<tbody>
+<tr><td><code>spring-boot-starter-webmvc</code></td><td>La API HTTP.</td></tr>
+<tr><td><code>spring-boot-starter-validation</code></td><td>El largo del texto y del nombre.</td></tr>
+<tr><td><code>spring-boot-starter-jdbc</code></td><td>SQL a mano con <code>JdbcClient</code>.</td></tr>
+<tr><td><code>spring-boot-starter-flyway</code> y <code>flyway-database-postgresql</code></td><td>El esquema como migración.</td></tr>
+<tr><td><code>postgresql</code></td><td>El driver.</td></tr>
+<tr><td><code>spring-boot-starter-data-redis</code></td><td>Timelines, stream y contadores.</td></tr>
+<tr><td><code>commons-pool2</code></td><td>El pool de Lettuce para las lecturas con <code>BLOCK</code>.</td></tr>
+<tr><td><code>spring-boot-starter-webmvc-test</code>, <code>spring-boot-testcontainers</code>, <code>testcontainers-postgresql</code></td><td>Las pruebas, contra PostgreSQL y Redis de verdad.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Versiones, fijadas el 2026-12-28: Spring Boot 4.1.4 sobre Java 25, <code>postgres:18</code>, <code>redis:8.10</code>, <code>edoburu/pgbouncer:v1.26.0-p0</code> y <code>eclipse-temurin:25-jre</code>. En Maven Central ya existe Spring Boot 4.2; este proyecto se queda en la línea 4.1 de las demás guías.</p>
+<pre data-lang="xml" data-file="pom.xml"><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd"&gt;
+  &lt;modelVersion&gt;4.0.0&lt;/modelVersion&gt;
+
+  &lt;parent&gt;
+    &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+    &lt;artifactId&gt;spring-boot-starter-parent&lt;/artifactId&gt;
+    &lt;version&gt;4.1.4&lt;/version&gt;
+    &lt;relativePath/&gt;
+  &lt;/parent&gt;
+
+  &lt;groupId&gt;lab&lt;/groupId&gt;
+  &lt;artifactId&gt;twitter&lt;/artifactId&gt;
+  &lt;version&gt;0.1.0&lt;/version&gt;
+
+  &lt;properties&gt;
+    &lt;java.version&gt;25&lt;/java.version&gt;
+  &lt;/properties&gt;
+
+  &lt;dependencies&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-webmvc&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-validation&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-jdbc&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-flyway&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.flywaydb&lt;/groupId&gt;
+      &lt;artifactId&gt;flyway-database-postgresql&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.postgresql&lt;/groupId&gt;
+      &lt;artifactId&gt;postgresql&lt;/artifactId&gt;
+      &lt;scope&gt;runtime&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-data-redis&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;!-- Las lecturas con BLOCK usan una conexión aparte: con el pool, Lettuce la reutiliza en lugar de abrir una por lectura. --&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.apache.commons&lt;/groupId&gt;
+      &lt;artifactId&gt;commons-pool2&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-webmvc-test&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-testcontainers&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.testcontainers&lt;/groupId&gt;
+      &lt;artifactId&gt;testcontainers-postgresql&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+  &lt;/dependencies&gt;
+
+  &lt;build&gt;
+    &lt;plugins&gt;
+      &lt;plugin&gt;
+        &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+        &lt;artifactId&gt;spring-boot-maven-plugin&lt;/artifactId&gt;
+      &lt;/plugin&gt;
+    &lt;/plugins&gt;
+  &lt;/build&gt;
+&lt;/project&gt;</code></pre>
+<h2 id="infraestructura">La infraestructura</h2>
+<p>Cinco contenedores: PostgreSQL, PgBouncer en modo transaction, Redis, la api y el worker. La aplicación entra por PgBouncer; Flyway va directo, porque su bloqueo de sesión no sobrevive al modo transaction.</p>
+<pre data-lang="yaml" data-file="compose.yaml"><code># Una imagen, dos papeles: la api (HTTP en 8080) y el worker (el fan-out y el volcado de contadores).
+# Todos los puertos quedan en 127.0.0.1: el laboratorio no se ve desde la red.
+name: a24-twitter
+
+x-app: &amp;app
+  build: .
+  image: a24-twitter-app:0.1.0
+  depends_on:
+    pgbouncer:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+x-env: &amp;env
+  DB_URL: jdbc:postgresql://pgbouncer:5432/app
+  FLYWAY_URL: jdbc:postgresql://postgres:5432/app
+  REDIS_HOST: redis
+  # Seguidores a partir de los cuales una cuenta deja de hacer fan-out.
+  CELEBRITY_THRESHOLD: ${CELEBRITY_THRESHOLD:-50}
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 2s
+      retries: 30
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.0-p0
+    environment:
+      DATABASE_URL: postgres://app:app@postgres:5432/app
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      DEFAULT_POOL_SIZE: 10
+      MAX_CLIENT_CONN: 200
+    ports:
+      - "127.0.0.1:6432:5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8.10
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  api:
+    &lt;&lt;: *app
+    environment:
+      &lt;&lt;: *env
+      SPRING_PROFILES_ACTIVE: api
+      # true solo en el laboratorio: expone POST /lab/clock para atrasar el reloj del generador.
+      LAB: ${LAB:-true}
+      SNOWFLAKE_LOCK_FREE: ${SNOWFLAKE_LOCK_FREE:-false}
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/healthz"]
+      interval: 3s
+      retries: 40
+
+  worker:
+    &lt;&lt;: *app
+    environment:
+      &lt;&lt;: *env
+      SPRING_PROFILES_ACTIVE: worker
+      SPRING_MAIN_WEB_APPLICATION_TYPE: none
+      # 1: las páginas del fan-out una detrás de otra. Más: en paralelo (la versión con hilos).
+      FANOUT_PARALLELISM: ${FANOUT_PARALLELISM:-1}
+    healthcheck:
+      # El worker toca /tmp/alive en cada vuelta; si el archivo tiene más de un minuto, está colgado.
+      test: ["CMD-SHELL", "test -n \"$$(find /tmp/alive -mmin -1)\""]
+      interval: 5s
+      retries: 12
+    # Sin restart: un worker que muere en un experimento se queda muerto hasta que lo arranques.
+
+volumes:
+  pgdata:</code></pre>
+<pre data-lang="dockerfile" data-file="Dockerfile"><code>FROM eclipse-temurin:25-jre
+WORKDIR /app
+COPY target/twitter-0.1.0.jar app.jar
+# exec: la JVM recibe el SIGTERM de docker compose stop directamente, sin un shell en medio.
+ENTRYPOINT ["java", "-jar", "app.jar"]</code></pre>
+<pre data-lang="yaml" data-file="src/main/resources/application.yaml"><code>spring:
+  application:
+    name: twitter
+  # Hilos virtuales: las esperas a PostgreSQL y a Redis no ocupan un hilo de plataforma.
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:6432/app}
+    username: app
+    password: app
+    hikari:
+      maximum-pool-size: 10
+      connection-timeout: 5000
+  flyway:
+    # Directo a PostgreSQL: las migraciones usan un bloqueo de sesión que PgBouncer en modo transaction rompe.
+    url: ${FLYWAY_URL:jdbc:postgresql://localhost:5433/app}
+    user: app
+    password: app
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: 6379
+
+app:
+  # false en las pruebas: ni el worker ni el volcado corren solos; cada prueba los llama.
+  background: true
+  lab: ${LAB:false}
+  celebrity-threshold: ${CELEBRITY_THRESHOLD:50}
+  snowflake:
+    # Cuánto dura el lease del id de worker sin renovarse, y cada cuánto se renueva.
+    lease: 30s
+    renew-every-ms: 10000
+    # Un retroceso del reloj de hasta este tamaño se espera; uno mayor se rechaza.
+    max-backwards-ms: 5
+    # false: el generador con synchronized. true: la versión sin locks.
+    lock-free: ${SNOWFLAKE_LOCK_FREE:false}
+  timeline:
+    max-entries: 800
+    ttl: 30d
+  fanout:
+    stream: fanout
+    group: fanout
+    # Seguidores por página: cada página es un solo script de Lua en Redis.
+    page-size: 25
+    # Cuántas páginas se reparten a la vez. 1 es la versión tradicional.
+    parallelism: ${FANOUT_PARALLELISM:1}
+    block: 500ms
+    claim-idle: 10s
+  counters:
+    flush-every-ms: 1000
+    reconcile-every-ms: 30000
+    # La conciliación salta los tweets con un like más nuevo que esto: todavía se están moviendo.
+    quiet: 5s</code></pre>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 250" role="img" aria-labelledby="a24f4t a24f4d">
+<title id="a24f4t">Las tablas</title>
+<desc id="a24f4d">users, follows y tweets son la verdad. fanout_outbox guarda lo pendiente de repartir. likes es la verdad de los likes y tweet_counts su resumen.</desc>
+<defs><marker id="a24f4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-db)" x="20" y="20" width="170" height="66" rx="8"/><text class="dg-label" x="105.0" y="41.0" text-anchor="middle">users</text><text class="dg-tiny" x="105.0" y="59.0" text-anchor="middle">followers_count</text><text class="dg-tiny" x="105.0" y="74.0" text-anchor="middle">celebrity</text><rect class="dg-layer" style="--c: var(--l-db)" x="300" y="20" width="170" height="66" rx="8"/><text class="dg-label" x="385.0" y="41.0" text-anchor="middle">follows</text><text class="dg-tiny" x="385.0" y="59.0" text-anchor="middle">PK seguidor, seguido</text><text class="dg-tiny" x="385.0" y="74.0" text-anchor="middle">índice al revés</text><rect class="dg-layer" style="--c: var(--l-db)" x="20" y="140" width="170" height="66" rx="8"/><text class="dg-label" x="105.0" y="161.0" text-anchor="middle">tweets</text><text class="dg-tiny" x="105.0" y="179.0" text-anchor="middle">PK id Snowflake</text><text class="dg-tiny" x="105.0" y="194.0" text-anchor="middle">deleted_at</text><rect class="dg-layer" style="--c: var(--l-queue)" x="300" y="140" width="170" height="66" rx="8"/><text class="dg-label" x="385.0" y="169.0" text-anchor="middle">fanout_outbox</text><text class="dg-tiny" x="385.0" y="187.0" text-anchor="middle">PK tweet_id</text><rect class="dg-layer" style="--c: var(--l-db)" x="580" y="20" width="170" height="66" rx="8"/><text class="dg-label" x="665.0" y="49.0" text-anchor="middle">likes</text><text class="dg-tiny" x="665.0" y="67.0" text-anchor="middle">PK usuario, tweet</text><rect class="dg-layer" style="--c: var(--l-db)" x="580" y="140" width="170" height="66" rx="8"/><text class="dg-label" x="665.0" y="169.0" text-anchor="middle">tweet_counts</text><text class="dg-tiny" x="665.0" y="187.0" text-anchor="middle">likes</text><path class="dg-edge" d="M298 53 H194" marker-end="url(#a24f4a)"/><path class="dg-edge" d="M105 138 V90" marker-end="url(#a24f4a)"/><path class="dg-edge" d="M298 173 H194" marker-end="url(#a24f4a)"/><path class="dg-edge" stroke-dasharray="6 4" d="M665 90 V136" marker-end="url(#a24f4a)"/><text class="dg-tiny" x="678" y="118" text-anchor="start">resumen</text><text class="dg-small" x="20" y="236" text-anchor="start">Además: snowflake_workers (lease de ids) y counter_batches (lotes ya aplicados).</text>
+</svg>
+</div>
+<figcaption><b>Figura A24.4.</b> Todo lo que está en Redis se puede reconstruir desde estas tablas, salvo las sumas sin volcar, que se recuentan.</figcaption>
+</figure>
+<pre data-lang="sql" data-file="src/main/resources/db/migration/V1__twitter.sql"><code>-- Las cuentas. followers_count se mantiene en la misma transacción que el follow.
+CREATE TABLE users (
+    id               bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    handle           text    NOT NULL UNIQUE,
+    followers_count  integer NOT NULL DEFAULT 0 CHECK (followers_count &gt;= 0),
+    -- Una vez famosa, famosa: si volviera a ser común, sus tweets sin repartir desaparecerían.
+    celebrity        boolean NOT NULL DEFAULT false
+);
+
+CREATE TABLE follows (
+    follower_id bigint NOT NULL REFERENCES users,
+    followee_id bigint NOT NULL REFERENCES users,
+    PRIMARY KEY (follower_id, followee_id),
+    CHECK (follower_id &lt;&gt; followee_id)
+);
+-- El grafo en la otra dirección: el fan-out pagina los seguidores de una cuenta.
+CREATE INDEX follows_by_followee ON follows (followee_id, follower_id);
+
+-- id es un Snowflake: ordenar por id es ordenar por momento de creación.
+CREATE TABLE tweets (
+    id         bigint PRIMARY KEY,
+    author_id  bigint      NOT NULL REFERENCES users,
+    body       text        NOT NULL CHECK (char_length(body) BETWEEN 1 AND 280),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    deleted_at timestamptz
+);
+CREATE INDEX tweets_by_author ON tweets (author_id, id DESC);
+
+-- El tweet y su pedido de fan-out entran en el mismo commit.
+CREATE TABLE fanout_outbox (
+    tweet_id  bigint PRIMARY KEY REFERENCES tweets,
+    author_id bigint NOT NULL
+);
+
+-- La verdad de los likes: la clave primaria impide el like doble.
+CREATE TABLE likes (
+    user_id    bigint      NOT NULL REFERENCES users,
+    tweet_id   bigint      NOT NULL REFERENCES tweets,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, tweet_id)
+);
+CREATE INDEX likes_by_tweet ON likes (tweet_id, created_at);
+
+-- El número que se muestra. Se atrasa como mucho un volcado.
+CREATE TABLE tweet_counts (
+    tweet_id bigint PRIMARY KEY REFERENCES tweets,
+    likes    bigint NOT NULL DEFAULT 0
+);
+
+-- Un lote de contadores se aplica una sola vez, aunque el volcado se caiga y vuelva a empezar.
+CREATE TABLE counter_batches (
+    batch_id   uuid PRIMARY KEY,
+    applied_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Los ids de worker de Snowflake, repartidos por lease. last_ms es el último milisegundo que usó su dueño.
+CREATE TABLE snowflake_workers (
+    worker_id  integer PRIMARY KEY CHECK (worker_id BETWEEN 0 AND 1023),
+    owner      uuid        NOT NULL,
+    expires_at timestamptz NOT NULL,
+    last_ms    bigint      NOT NULL DEFAULT 0
+);</code></pre>
+<pre data-lang="ini" data-file=".gitignore"><code>target/
+.env</code></pre>
+<p>Los scripts se guardan con fin de línea LF, también en Windows: corren con <code>bash</code>.</p>
+<pre data-lang="ini" data-file=".gitattributes"><code>*.sh text eol=lf</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/TwitterApplication.java"><code>package lab.twitter;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
+import org.springframework.scheduling.annotation.EnableScheduling;
+
+@SpringBootApplication
+@ConfigurationPropertiesScan
+@EnableScheduling
+public class TwitterApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(TwitterApplication.class, args);
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/AppProps.java"><code>package lab.twitter;
+
+import java.time.Duration;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+/** Todo lo de app.* en application.yaml, en un solo lugar y con tipos. */
+@ConfigurationProperties("app")
+public record AppProps(boolean background, boolean lab, int celebrityThreshold,
+        Snowflake snowflake, Timeline timeline, Fanout fanout, Counters counters) {
+
+    public record Snowflake(Duration lease, long renewEveryMs, long maxBackwardsMs) {
+    }
+
+    public record Timeline(int maxEntries, Duration ttl) {
+    }
+
+    public record Fanout(String stream, String group, int pageSize, int parallelism, Duration block,
+            Duration claimIdle) {
+    }
+
+    public record Counters(long flushEveryMs, long reconcileEveryMs, Duration quiet) {
+    }
+}</code></pre>
+<h2 id="paso-a-paso">Paso a paso</h2>
+<h3 id="paso-ids">Paso 1. Los ids</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 160" role="img" aria-labelledby="a24f2t a24f2d">
+<title id="a24f2t">Los 64 bits de un id Snowflake</title>
+<desc id="a24f2d">Un bit de signo en cero, 41 bits de milisegundos desde el 4 de noviembre de 2010, 10 bits de id de worker y 12 de secuencia.</desc>
+<defs><marker id="a24f2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="20" y="50" width="90" height="60" rx="8"/><rect class="dg-layer" style="--c: var(--l-service)" x="110" y="50" width="420" height="60" rx="8"/><rect class="dg-layer" style="--c: var(--l-db)" x="530" y="50" width="100" height="60" rx="8"/><rect class="dg-layer" style="--c: var(--l-cache)" x="630" y="50" width="120" height="60" rx="8"/><text class="dg-small" x="65" y="85" text-anchor="middle">signo 0</text><text class="dg-label" x="320" y="78" text-anchor="middle">milisegundos desde la época</text><text class="dg-tiny" x="320" y="98" text-anchor="middle">41 bits: 69.7 años</text><text class="dg-label" x="580" y="78" text-anchor="middle">worker</text><text class="dg-tiny" x="580" y="98" text-anchor="middle">10 bits: 1024</text><text class="dg-label" x="690" y="78" text-anchor="middle">secuencia</text><text class="dg-tiny" x="690" y="98" text-anchor="middle">12 bits: 4096</text><text class="dg-group" x="20" y="34" text-anchor="start">Un id es un long: ordenar por id es ordenar por momento de creación</text><text class="dg-small dg-mono" x="20" y="140" text-anchor="start">id = (ms - 1288834974657) &lt;&lt; 22 | worker &lt;&lt; 12 | secuencia</text>
+</svg>
+</div>
+<figcaption><b>Figura A24.2.</b> El tiempo va en los bits altos.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Un Snowflake: 41 bits de milisegundos, 10 de worker y 12 de secuencia (<a href="../modules/m30-twitter.html#snowflake">M30</a>). Twitter repartía los 10 bits del medio en 5 de datacenter y 5 de máquina; aquí son un solo número. <span class="badge badge--doc">Documentado</span></dd></div>
+<div><dt>Lo que descartas</dt><dd>El autoincremental obliga a pasar por una base para cada id. Un UUID aleatorio no se ordena por tiempo.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Con el reloj atrás podría repetir ids. Se espera si el retroceso es de hasta 5&#8239;ms y se rechaza si es mayor (<a href="../modules/m30-twitter.html#snowflake-reloj">M30</a>).</dd></div>
+</dl>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/ids/IdGenerator.java"><code>package lab.twitter.ids;
+
+/** Lo que comparten la versión con monitor y la versión sin locks. */
+public interface IdGenerator {
+
+    long next();
+
+    /** El último milisegundo usado: se guarda junto al lease. */
+    long lastMs();
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/ids/ClockBackwardsException.java"><code>package lab.twitter.ids;
+
+/** El reloj quedó detrás del último milisegundo usado: emitir un id ahora podría repetirlo. */
+public class ClockBackwardsException extends RuntimeException {
+
+    public ClockBackwardsException(long behindMs) {
+        super("el reloj está " + behindMs + " ms atrás del último id emitido");
+    }
+}</code></pre>
+<p><code>next()</code> es <code>synchronized</code>: leer el reloj, decidir la secuencia y guardar <code>lastMs</code> es una sola operación.</p>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/ids/Snowflake.java"><code>package lab.twitter.ids;
+
+import java.util.function.LongSupplier;
+
+/**
+ * Ids de 64 bits: 41 de milisegundos desde la época, 10 de id de worker y 12 de secuencia.
+ * Esta es la versión tradicional, con un monitor: un hilo por vez.
+ */
+public class Snowflake implements IdGenerator {
+
+    /** 4 de noviembre de 2010 en milisegundos Unix, la época que usó Twitter. */
+    public static final long EPOCH = 1_288_834_974_657L;
+    static final int SEQUENCE_BITS = 12;
+    static final int WORKER_BITS = 10;
+    static final long MAX_SEQUENCE = (1L &lt;&lt; SEQUENCE_BITS) - 1;
+
+    private final long workerId;
+    private final LongSupplier clock;
+    private final long maxBackwardsMs;
+
+    private long lastMs;
+    private long sequence;
+
+    public Snowflake(long workerId, LongSupplier clock, long maxBackwardsMs, long notBefore) {
+        if (workerId &lt; 0 || workerId &gt;= (1L &lt;&lt; WORKER_BITS)) {
+            throw new IllegalArgumentException("id de worker fuera de rango: " + workerId);
+        }
+        this.workerId = workerId;
+        this.clock = clock;
+        this.maxBackwardsMs = maxBackwardsMs;
+        // El dueño anterior de este id de worker llegó hasta notBefore: no se emite en ese tiempo ni antes.
+        this.lastMs = notBefore;
+        this.sequence = MAX_SEQUENCE;
+    }
+
+    @Override
+    public synchronized long next() {
+        long now = clock.getAsLong();
+        if (now &lt; lastMs) {
+            long behind = lastMs - now;
+            if (behind &gt; maxBackwardsMs) {
+                throw new ClockBackwardsException(behind);
+            }
+            now = waitUntil(lastMs);
+        }
+        if (now == lastMs) {
+            sequence = (sequence + 1) &amp; MAX_SEQUENCE;
+            if (sequence == 0) {
+                // 4096 ids en este milisegundo: esperar al siguiente.
+                now = waitUntil(lastMs + 1);
+            }
+        } else {
+            sequence = 0;
+        }
+        lastMs = now;
+        return compose(now, workerId, sequence);
+    }
+
+    @Override
+    public synchronized long lastMs() {
+        return lastMs;
+    }
+
+    private long waitUntil(long target) {
+        long now = clock.getAsLong();
+        while (now &lt; target) {
+            Thread.onSpinWait();
+            now = clock.getAsLong();
+        }
+        return now;
+    }
+
+    static long compose(long ms, long workerId, long sequence) {
+        return ((ms - EPOCH) &lt;&lt; (WORKER_BITS + SEQUENCE_BITS)) | (workerId &lt;&lt; SEQUENCE_BITS) | sequence;
+    }
+
+    public static long millisOf(long id) {
+        return (id &gt;&gt;&gt; (WORKER_BITS + SEQUENCE_BITS)) + EPOCH;
+    }
+
+    public static long workerOf(long id) {
+        return (id &gt;&gt;&gt; SEQUENCE_BITS) &amp; ((1L &lt;&lt; WORKER_BITS) - 1);
+    }
+
+    public static long sequenceOf(long id) {
+        return id &amp; MAX_SEQUENCE;
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/ids/LabClock.java"><code>package lab.twitter.ids;
+
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.springframework.stereotype.Component;
+
+/** El reloj del generador. El laboratorio le puede restar milisegundos sin tocar el reloj del sistema. */
+@Component
+public class LabClock {
+
+    private final AtomicLong offsetMs = new AtomicLong();
+
+    public long millis() {
+        return System.currentTimeMillis() + offsetMs.get();
+    }
+
+    public void offset(long ms) {
+        offsetMs.set(ms);
+    }
+}</code></pre>
+<h3 id="paso-lease">Paso 2. El id de worker</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 150" role="img" aria-labelledby="a24f3t a24f3d">
+<title id="a24f3t">El id de worker se alquila</title>
+<desc id="a24f3d">Cada proceso toma un id de worker libre en una tabla de PostgreSQL y lo renueva cada 10 segundos. Un lease vence a los 30 segundos.</desc>
+<defs><marker id="a24f3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="30" width="150" height="60" rx="8"/><text class="dg-label" x="95.0" y="56.0" text-anchor="middle">Proceso api</text><text class="dg-tiny" x="95.0" y="74.0" text-anchor="middle">arranca</text><rect class="dg-layer" style="--c: var(--l-db)" x="300" y="20" width="170" height="80" rx="8"/><text class="dg-label" x="385.0" y="48.0" text-anchor="middle">snowflake_workers</text><text class="dg-tiny" x="385.0" y="66.0" text-anchor="middle">worker_id, owner</text><text class="dg-tiny" x="385.0" y="81.0" text-anchor="middle">expires_at, last_ms</text><rect class="dg-layer" style="--c: var(--l-service)" x="600" y="30" width="150" height="60" rx="8"/><text class="dg-label" x="675.0" y="56.0" text-anchor="middle">Proceso worker</text><text class="dg-tiny" x="675.0" y="74.0" text-anchor="middle">arranca</text><path class="dg-edge" d="M172 50 H296" marker-end="url(#a24f3a)"/><text class="dg-tiny" x="234" y="42" text-anchor="middle">alquila el 0</text><path class="dg-edge" d="M598 50 H474" marker-end="url(#a24f3a)"/><text class="dg-tiny" x="536" y="42" text-anchor="middle">alquila el 1</text><path class="dg-edge" stroke-dasharray="6 4" d="M172 78 H296" marker-end="url(#a24f3a)"/><text class="dg-tiny" x="234" y="96" text-anchor="middle">renueva c/10 s</text><text class="dg-small" x="20" y="130" text-anchor="start">Sin renovar en 30 s, el id queda libre; quien lo tome no emite antes de last_ms.</text>
+</svg>
+</div>
+<figcaption><b>Figura A24.3.</b> Dos procesos vivos no pueden tener el mismo id.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Un lease en PostgreSQL con vencimiento, que el proceso renueva. La fila guarda <code>last_ms</code>, para que el próximo dueño no emita en un tiempo ya usado.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Una variable de entorno: al copiar el servicio se copia el número.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un proceso que no logra renovar tiene que dejar de emitir antes de que otro tome su número. Por eso <code>Ids</code> cuenta el plazo desde antes de pedirlo.</dd></div>
+</dl>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/ids/WorkerIdLease.java"><code>package lab.twitter.ids;
+
+import java.util.Optional;
+import java.util.UUID;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+
+import lab.twitter.AppProps;
+
+/** El id de worker no se configura a mano: se alquila en PostgreSQL, y dos procesos no pueden tener el mismo. */
+@Component
+public class WorkerIdLease {
+
+    public record Lease(int workerId, long lastMs) {
+    }
+
+    private final JdbcClient jdbc;
+    private final long leaseMs;
+    private final UUID owner = UUID.randomUUID();
+
+    public WorkerIdLease(JdbcClient jdbc, AppProps props) {
+        this.jdbc = jdbc;
+        this.leaseMs = props.snowflake().lease().toMillis();
+    }
+
+    /** Toma el primer id libre o vencido. Una sola sentencia: si dos procesos van por el mismo, gana uno. */
+    public Lease acquire() {
+        for (int attempt = 0; attempt &lt; 1024; attempt++) {
+            Optional&lt;Lease&gt; lease = jdbc.sql("""
+                    INSERT INTO snowflake_workers AS w (worker_id, owner, expires_at)
+                    SELECT n, :owner, clock_timestamp() + make_interval(secs =&gt; :ms / 1000.0)
+                    FROM generate_series(0, 1023) AS n
+                    WHERE NOT EXISTS (SELECT 1 FROM snowflake_workers s
+                                      WHERE s.worker_id = n AND s.expires_at &gt; clock_timestamp())
+                    ORDER BY n LIMIT 1
+                    ON CONFLICT (worker_id) DO UPDATE
+                      SET owner = excluded.owner, expires_at = excluded.expires_at
+                      WHERE w.expires_at &lt;= clock_timestamp()
+                    RETURNING worker_id, last_ms""")
+                    .param("owner", owner).param("ms", leaseMs)
+                    .query((rs, i) -&gt; new Lease(rs.getInt(1), rs.getLong(2)))
+                    .optional();
+            if (lease.isPresent()) {
+                return lease.get();
+            }
+        }
+        throw new IllegalStateException("no quedan ids de worker libres");
+    }
+
+    /** Alarga el lease y anota hasta dónde llegó. false: otro proceso se quedó con el id. */
+    public boolean renew(int workerId, long lastMs) {
+        return jdbc.sql("""
+                UPDATE snowflake_workers
+                SET expires_at = clock_timestamp() + make_interval(secs =&gt; :ms / 1000.0),
+                    last_ms = greatest(last_ms, :last)
+                WHERE worker_id = :id AND owner = :owner""")
+                .param("ms", leaseMs).param("last", lastMs).param("id", workerId).param("owner", owner)
+                .update() == 1;
+    }
+}</code></pre>
+<p>El generador se elige con una propiedad. La segunda implementación llega en la versión con hilos.</p>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/ids/IdGeneratorFactory.java"><code>package lab.twitter.ids;
+
+import java.util.function.LongSupplier;
+
+/** Qué generador usar. Hay una implementación por versión, y app.snowflake.lock-free elige. */
+public interface IdGeneratorFactory {
+
+    IdGenerator create(long workerId, LongSupplier clock, long maxBackwardsMs, long notBefore);
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/ids/SynchronizedFactory.java"><code>package lab.twitter.ids;
+
+import java.util.function.LongSupplier;
+
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
+
+@Component
+@ConditionalOnProperty(name = "app.snowflake.lock-free", havingValue = "false", matchIfMissing = true)
+public class SynchronizedFactory implements IdGeneratorFactory {
+
+    @Override
+    public IdGenerator create(long workerId, LongSupplier clock, long maxBackwardsMs, long notBefore) {
+        return new Snowflake(workerId, clock, maxBackwardsMs, notBefore);
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/ids/Ids.java"><code>package lab.twitter.ids;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import lab.twitter.AppProps;
+
+/** El generador de este proceso: alquila un id de worker al arrancar y lo renueva mientras vive. */
+@Component
+public class Ids {
+
+    private static final Logger log = LoggerFactory.getLogger(Ids.class);
+
+    private final WorkerIdLease leases;
+    private final int workerId;
+    private final IdGenerator generator;
+    private final long leaseNanos;
+    private volatile long validUntil;
+
+    public Ids(WorkerIdLease leases, LabClock clock, IdGeneratorFactory factory, AppProps props) {
+        this.leases = leases;
+        this.leaseNanos = props.snowflake().lease().toNanos();
+        this.validUntil = System.nanoTime() + leaseNanos;
+        WorkerIdLease.Lease lease = leases.acquire();
+        this.workerId = lease.workerId();
+        this.generator = factory.create(workerId, clock::millis, props.snowflake().maxBackwardsMs(), lease.lastMs());
+        log.info("Genero ids como worker {}", workerId);
+    }
+
+    public long next() {
+        // Sin renovar a tiempo, otro proceso puede tener ya este id: mejor fallar que repetir.
+        if (System.nanoTime() &gt; validUntil) {
+            throw new IllegalStateException("venció el lease del id de worker " + workerId);
+        }
+        return generator.next();
+    }
+
+    @Scheduled(fixedDelayString = "${app.snowflake.renew-every-ms}")
+    void renew() {
+        long start = System.nanoTime();
+        if (leases.renew(workerId, generator.lastMs())) {
+            validUntil = start + leaseNanos;
+        } else {
+            validUntil = start - 1;
+            log.error("Perdí el id de worker {}", workerId);
+        }
+    }
+
+    public int workerId() {
+        return workerId;
+    }
+}</code></pre>
+<h3 id="paso-publicar">Paso 3. Publicar</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 444" role="img" aria-labelledby="a24f5t a24f5d">
+<title id="a24f5t">Publicar un tweet</title>
+<desc id="a24f5d">La api inserta el tweet y la fila de outbox en una transacción, agrega el id a la timeline del autor y contesta. Después el worker publica en el stream y reparte.</desc>
+<defs><marker id="a24f5-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a24f5-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a24f5-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a24f5-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">Cliente</text>
+<path class="dg-frame" d="M70.0 40 V434"/>
+<rect class="dg-box" x="165.5" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="227.5" y="29" text-anchor="middle" style="font-size:13.5px">api</text>
+<path class="dg-frame" d="M227.5 40 V434"/>
+<rect class="dg-box" x="323.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="385.0" y="29" text-anchor="middle" style="font-size:13.5px">PostgreSQL</text>
+<path class="dg-frame" d="M385.0 40 V434"/>
+<rect class="dg-box" x="480.5" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="542.5" y="29" text-anchor="middle" style="font-size:13.5px">Redis</text>
+<path class="dg-frame" d="M542.5 40 V434"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">worker</text>
+<path class="dg-frame" d="M700.0 40 V434"/>
+<path class="dg-edge" d="M73.0 72 L222.5 72" marker-end="url(#a24f5-a)"/>
+<rect x="89.95" y="55" width="117.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="148.75" y="66" text-anchor="middle">POST /api/tweets</text>
+<path class="dg-edge" d="M230.5 106 L380.0 106" marker-end="url(#a24f5-a)"/>
+<rect x="254.05" y="89" width="104.39999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="306.25" y="100" text-anchor="middle">tweet + outbox</text>
+<path class="dg-edge" d="M230.5 140 L537.5 140" marker-end="url(#a24f5-a)"/>
+<rect x="346.0" y="123" width="78.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="134" text-anchor="middle">ZADD autor</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M224.5 174 L75.0 174" marker-end="url(#a24f5-r)"/>
+<rect x="116.35" y="157" width="64.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="148.75" y="168" text-anchor="middle">201 + id</text>
+<path class="dg-edge" d="M697.0 208 L390.0 208" marker-end="url(#a24f5-a)"/>
+<rect x="503.5" y="191" width="78.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="202" text-anchor="middle">lee outbox</text>
+<path class="dg-edge" style="stroke:var(--l-queue);stroke-dasharray:6 4" d="M697.0 242 L547.5 242" marker-end="url(#a24f5-q)"/>
+<rect x="578.95" y="225" width="84.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="621.25" y="236" text-anchor="middle">XADD fanout</text>
+<path class="dg-edge" d="M697.0 276 L547.5 276" marker-end="url(#a24f5-a)"/>
+<rect x="582.25" y="259" width="78.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="621.25" y="270" text-anchor="middle">XREADGROUP</text>
+<path class="dg-edge" d="M697.0 310 L390.0 310" marker-end="url(#a24f5-a)"/>
+<rect x="503.5" y="293" width="78.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="304" text-anchor="middle">seguidores</text>
+<path class="dg-edge" d="M697.0 344 L547.5 344" marker-end="url(#a24f5-a)"/>
+<rect x="565.75" y="327" width="111.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="621.25" y="338" text-anchor="middle">ZADD por página</text>
+<path class="dg-edge" d="M697.0 378 L547.5 378" marker-end="url(#a24f5-a)"/>
+<rect x="602.05" y="361" width="38.4" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="621.25" y="372" text-anchor="middle">XACK</text>
+</svg>
+</div>
+<figcaption><b>Figura A24.5.</b> El 201 no espera al fan-out.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>El tweet y una fila en <code>fanout_outbox</code> entran en la misma transacción. El autor ve lo suyo porque la api agrega el id a su timeline antes de contestar.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Publicar en el stream desde la request: entre el commit y el <code>XADD</code> no hay transacción, como mide A09.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Si Redis no responde después del commit, el cliente recibe un error y el tweet existe. Un reintento crea otro; la clave de idempotencia de A02 lo evita.</dd></div>
+</dl>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/tweets/Tweet.java"><code>package lab.twitter.tweets;
+
+/** Los ids viajan como texto: un número de JavaScript pierde precisión por encima de 2^53. */
+public record Tweet(String id, String authorId, String body, long likes) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/tweets/NotFoundException.java"><code>package lab.twitter.tweets;
+
+public class NotFoundException extends RuntimeException {
+
+    public NotFoundException(String what) {
+        super(what + " no existe");
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/tweets/TweetRepository.java"><code>package lab.twitter.tweets;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Optional;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class TweetRepository {
+
+    private static final String COLUMNS = """
+            t.id, t.author_id, t.body, coalesce(c.likes, 0) AS likes
+            FROM tweets t LEFT JOIN tweet_counts c ON c.tweet_id = t.id""";
+
+    private final JdbcClient jdbc;
+
+    public TweetRepository(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public void insert(long id, long authorId, String body) {
+        jdbc.sql("INSERT INTO tweets (id, author_id, body) VALUES (?, ?, ?)")
+                .params(id, authorId, body).update();
+    }
+
+    public Optional&lt;Tweet&gt; find(long id) {
+        return jdbc.sql("SELECT " + COLUMNS + " WHERE t.id = ? AND t.deleted_at IS NULL")
+                .param(id).query(TweetRepository::map).optional();
+    }
+
+    /** Marca el borrado. Las copias en las timelines no se persiguen: la lectura las descarta. */
+    public boolean delete(long id, long authorId) {
+        return jdbc.sql("UPDATE tweets SET deleted_at = now() WHERE id = ? AND author_id = ? AND deleted_at IS NULL")
+                .params(id, authorId).update() == 1;
+    }
+
+    /**
+     * Hidratar en una sola consulta. De paso filtra: lo borrado no vuelve, y tampoco lo de una cuenta
+     * que esta persona dejó de seguir, aunque su id siga en la timeline.
+     */
+    public List&lt;Tweet&gt; visible(long me, List&lt;Long&gt; ids) {
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.sql("SELECT " + COLUMNS + """
+                 WHERE t.id IN (:ids) AND t.deleted_at IS NULL
+                   AND (t.author_id = :me OR EXISTS (SELECT 1 FROM follows f
+                        WHERE f.follower_id = :me AND f.followee_id = t.author_id))
+                ORDER BY t.id DESC""")
+                .param("ids", ids).param("me", me)
+                .query(TweetRepository::map).list();
+    }
+
+    /** El fan-out en lectura de las cuentas famosas: hasta limit tweets de cada una, y de ahí los más nuevos. */
+    public List&lt;Tweet&gt; fromCelebrities(long me, long before, int limit) {
+        return jdbc.sql("""
+                SELECT t.id, t.author_id, t.body, coalesce(c.likes, 0) AS likes
+                FROM follows f
+                JOIN users u ON u.id = f.followee_id AND u.celebrity
+                CROSS JOIN LATERAL (SELECT id, author_id, body FROM tweets
+                                    WHERE author_id = u.id AND id &lt; :before AND deleted_at IS NULL
+                                    ORDER BY id DESC LIMIT :limit) t
+                LEFT JOIN tweet_counts c ON c.tweet_id = t.id
+                WHERE f.follower_id = :me
+                ORDER BY t.id DESC LIMIT :limit""")
+                .param("me", me).param("before", before).param("limit", limit)
+                .query(TweetRepository::map).list();
+    }
+
+    /** Con qué se reconstruye una timeline: lo propio y lo de las cuentas comunes que sigue. */
+    public List&lt;Long&gt; recentForTimeline(long me, int limit) {
+        return jdbc.sql("""
+                SELECT id FROM tweets
+                WHERE deleted_at IS NULL AND (author_id = :me OR author_id IN (
+                      SELECT u.id FROM follows f JOIN users u ON u.id = f.followee_id
+                      WHERE f.follower_id = :me AND NOT u.celebrity))
+                ORDER BY id DESC LIMIT :limit""")
+                .param("me", me).param("limit", limit)
+                .query(Long.class).list();
+    }
+
+    public List&lt;Long&gt; recentBy(long authorId, int limit) {
+        return jdbc.sql("SELECT id FROM tweets WHERE author_id = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT ?")
+                .params(authorId, limit).query(Long.class).list();
+    }
+
+    private static Tweet map(ResultSet rs, int row) throws SQLException {
+        return new Tweet(Long.toString(rs.getLong("id")), Long.toString(rs.getLong("author_id")),
+                rs.getString("body"), rs.getLong("likes"));
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/tweets/TweetService.java"><code>package lab.twitter.tweets;
+
+import java.util.List;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import lab.twitter.ids.Ids;
+import lab.twitter.timeline.Timelines;
+
+@Service
+public class TweetService {
+
+    private final JdbcClient jdbc;
+    private final TransactionTemplate tx;
+    private final TweetRepository tweets;
+    private final Timelines timelines;
+    private final Ids ids;
+
+    public TweetService(JdbcClient jdbc, TransactionTemplate tx, TweetRepository tweets, Timelines timelines,
+            Ids ids) {
+        this.jdbc = jdbc;
+        this.tx = tx;
+        this.tweets = tweets;
+        this.timelines = timelines;
+        this.ids = ids;
+    }
+
+    public Tweet publish(long authorId, String body) {
+        boolean celebrity = jdbc.sql("SELECT celebrity FROM users WHERE id = ?").param(authorId)
+                .query(Boolean.class).optional()
+                .orElseThrow(() -&gt; new NotFoundException("el usuario " + authorId));
+        long id = ids.next();
+        tx.executeWithoutResult(status -&gt; {
+            tweets.insert(id, authorId, body);
+            if (!celebrity) {
+                // El pedido de fan-out, en el mismo commit que el tweet. Una cuenta famosa no reparte.
+                jdbc.sql("INSERT INTO fanout_outbox (tweet_id, author_id) VALUES (?, ?)")
+                        .params(id, authorId).update();
+            }
+        });
+        // Ver tu propio tweet no espera al worker.
+        timelines.push(List.of(authorId), List.of(id));
+        return new Tweet(Long.toString(id), Long.toString(authorId), body, 0);
+    }
+
+    public void delete(long id, long authorId) {
+        if (!tweets.delete(id, authorId)) {
+            throw new NotFoundException("el tweet " + id);
+        }
+    }
+
+    public Tweet get(long id) {
+        return tweets.find(id).orElseThrow(() -&gt; new NotFoundException("el tweet " + id));
+    }
+}</code></pre>
+<h3 id="paso-timeline">Paso 4. La timeline en Redis</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 190" role="img" aria-labelledby="a24f6t a24f6d">
+<title id="a24f6t">La timeline en Redis</title>
+<desc id="a24f6d">Los miembros son ids rellenados a 19 cifras, así que el orden de texto coincide con el orden numérico. El centinela cero marca que la timeline existe.</desc>
+<defs><marker id="a24f6a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-group dg-mono" x="20" y="24" text-anchor="start">tl:7, un sorted set con todos los puntajes en 0</text><rect class="dg-layer" style="--c: var(--l-cache)" x="20" y="40" width="172" height="60" rx="8"/><text class="dg-tiny dg-mono" x="106" y="66" text-anchor="middle">0000000000000000000</text><text class="dg-tiny" x="106" y="86" text-anchor="middle">centinela</text><rect class="dg-layer" style="--c: var(--l-cache)" x="205" y="40" width="172" height="60" rx="8"/><text class="dg-tiny dg-mono" x="291" y="66" text-anchor="middle">2105447600747868202</text><text class="dg-tiny" x="291" y="86" text-anchor="middle">tweet</text><rect class="dg-layer" style="--c: var(--l-cache)" x="390" y="40" width="172" height="60" rx="8"/><text class="dg-tiny dg-mono" x="476" y="66" text-anchor="middle">2105447600747872298</text><text class="dg-tiny" x="476" y="86" text-anchor="middle">tweet</text><rect class="dg-layer" style="--c: var(--l-cache)" x="575" y="40" width="172" height="60" rx="8"/><text class="dg-tiny dg-mono" x="661" y="66" text-anchor="middle">2105447601000000000</text><text class="dg-tiny" x="661" y="86" text-anchor="middle">el más nuevo</text><path class="dg-edge" d="M720 130 H60" marker-end="url(#a24f6a)"/><text class="dg-small" x="385" y="150" text-anchor="middle">ZREVRANGEBYLEX: del más nuevo al más viejo</text><text class="dg-small" x="20" y="176" text-anchor="start">Repetir un ZADD no cambia nada. El recorte saca por la izquierda: lo más viejo.</text>
+</svg>
+</div>
+<figcaption><b>Figura A24.6.</b> Con puntaje 0, Redis ordena por el texto del miembro.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Un sorted set con puntaje 0 y el id rellenado a 19 cifras como miembro. Con puntajes iguales Redis ordena por texto, y el puntaje es un double que no guarda exactos los enteros mayores que 2<sup>53</sup>. <span class="badge badge--doc">Documentado</span></dd></div>
+<div><dt>Lo que descartas</dt><dd>Una lista con <code>LPUSH</code>, como la de <a href="../modules/m30-twitter.html#timeline-redis">M30</a>: ocupa menos, pero repetir un reparto duplica entradas.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Memoria: el set ocupa más por entrada. Se recorta a 800 y vence a los 30 días sin lecturas.</dd></div>
+</dl>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/timeline/Timelines.java"><code>package lab.twitter.timeline;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.springframework.data.domain.Range;
+import org.springframework.data.redis.connection.Limit;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.stereotype.Component;
+
+import lab.twitter.AppProps;
+
+/**
+ * Una timeline es un sorted set con todos los puntajes en 0: Redis la ordena por el texto del miembro.
+ * El miembro es el id rellenado a 19 cifras, así que el orden del texto es el orden del número.
+ * No se usa el id como puntaje: el puntaje es un double y pierde precisión por encima de 2^53.
+ */
+@Component
+public class Timelines {
+
+    /** El id 0. Hace que una timeline sin tweets exista, y queda fuera de toda lectura. */
+    static final String SENTINEL = pad(0);
+
+    /** Agrega a las timelines que ya existen y las recorta. KEYS: las timelines. ARGV: el máximo y los miembros. */
+    private static final RedisScript&lt;Long&gt; PUSH = new DefaultRedisScript&lt;&gt;("""
+            local max = tonumber(ARGV[1])
+            local written = 0
+            for _, key in ipairs(KEYS) do
+              if redis.call('EXISTS', key) == 1 then
+                for i = 2, #ARGV do
+                  redis.call('ZADD', key, 0, ARGV[i])
+                end
+                redis.call('ZREMRANGEBYRANK', key, 0, -(max + 1))
+                written = written + 1
+              end
+            end
+            return written
+            """, Long.class);
+
+    private final StringRedisTemplate redis;
+    private final int maxEntries;
+    private final Duration ttl;
+
+    public Timelines(StringRedisTemplate redis, AppProps props) {
+        this.redis = redis;
+        this.maxEntries = props.timeline().maxEntries();
+        this.ttl = props.timeline().ttl();
+    }
+
+    static String pad(long id) {
+        return String.format("%019d", id);
+    }
+
+    private static String key(long userId) {
+        return "tl:" + userId;
+    }
+
+    private static String readyKey(long userId) {
+        return "tlok:" + userId;
+    }
+
+    /** Repetirlo no duplica nada: agregar a un set un miembro que ya está no cambia el set. */
+    public long push(List&lt;Long&gt; userIds, List&lt;Long&gt; tweetIds) {
+        if (userIds.isEmpty() || tweetIds.isEmpty()) {
+            return 0;
+        }
+        List&lt;String&gt; keys = userIds.stream().map(Timelines::key).toList();
+        List&lt;String&gt; args = new ArrayList&lt;&gt;(tweetIds.size() + 1);
+        args.add(Integer.toString(maxEntries));
+        tweetIds.forEach(id -&gt; args.add(pad(id)));
+        Long written = redis.execute(PUSH, keys, args.toArray());
+        return written == null ? 0 : written;
+    }
+
+    public void remove(long userId, List&lt;Long&gt; tweetIds) {
+        if (!tweetIds.isEmpty()) {
+            redis.opsForZSet().remove(key(userId), tweetIds.stream().map(Timelines::pad).toArray());
+        }
+    }
+
+    /** true: está construida. Las dos claves, por si Redis desalojó solo una. */
+    public boolean isReady(long userId) {
+        return redis.countExistingKeys(List.of(key(userId), readyKey(userId))) == 2;
+    }
+
+    /** Desde este momento el fan-out escribe en ella, aunque todavía no esté completa. */
+    public void open(long userId) {
+        redis.opsForZSet().add(key(userId), SENTINEL, 0);
+        redis.expire(key(userId), ttl);
+    }
+
+    public void markReady(long userId) {
+        redis.opsForValue().set(readyKey(userId), "1", ttl);
+    }
+
+    /** Quien lee sigue activo: se renueva el plazo. El fan-out no lo renueva. */
+    public void touch(long userId) {
+        redis.expire(key(userId), ttl);
+        redis.expire(readyKey(userId), ttl);
+    }
+
+    /** Hasta count ids menores que before, del más nuevo al más viejo. */
+    public List&lt;Long&gt; read(long userId, long before, int count) {
+        Range&lt;String&gt; range = Range.of(Range.Bound.exclusive(SENTINEL), Range.Bound.exclusive(pad(before)));
+        return redis.opsForZSet().reverseRangeByLex(key(userId), range, Limit.limit().count(count)).stream()
+                .map(Long::parseLong)
+                .toList();
+    }
+}</code></pre>
+<h3 id="paso-fanout">Paso 5. El fan-out</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 225" role="img" aria-labelledby="a24f7t a24f7d">
+<title id="a24f7t">El fan-out por páginas</title>
+<desc id="a24f7d">Los seguidores se leen por páginas de 25 y cada página es un script de Lua. La entrada se confirma cuando todas terminaron.</desc>
+<defs><marker id="a24f7a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="20" y="70" width="130" height="60" rx="8"/><text class="dg-label" x="85.0" y="96.0" text-anchor="middle">Entrada</text><text class="dg-tiny" x="85.0" y="114.0" text-anchor="middle">tweetId, autor</text><rect class="dg-layer" style="--c: var(--l-service)" x="230" y="20" width="150" height="60" rx="8"/><text class="dg-label" x="305.0" y="46.0" text-anchor="middle">Página 1</text><text class="dg-tiny" x="305.0" y="64.0" text-anchor="middle">seguidores 3 a 27</text><rect class="dg-layer" style="--c: var(--l-service)" x="230" y="120" width="150" height="60" rx="8"/><text class="dg-label" x="305.0" y="146.0" text-anchor="middle">Página 2</text><text class="dg-tiny" x="305.0" y="164.0" text-anchor="middle">seguidores 28 a 42</text><rect class="dg-layer" style="--c: var(--l-cache)" x="470" y="20" width="140" height="60" rx="8"/><text class="dg-label" x="540.0" y="46.0" text-anchor="middle">Lua</text><text class="dg-tiny" x="540.0" y="64.0" text-anchor="middle">25 timelines</text><rect class="dg-layer" style="--c: var(--l-cache)" x="470" y="120" width="140" height="60" rx="8"/><text class="dg-label" x="540.0" y="146.0" text-anchor="middle">Lua</text><text class="dg-tiny" x="540.0" y="164.0" text-anchor="middle">15 timelines</text><rect class="dg-layer" style="--c: var(--l-queue)" x="660" y="70" width="90" height="60" rx="8"/><text class="dg-label" x="705.0" y="96.0" text-anchor="middle">XACK</text><text class="dg-tiny" x="705.0" y="114.0" text-anchor="middle">al final</text><path class="dg-edge" d="M152 90 L226 56" marker-end="url(#a24f7a)"/><path class="dg-edge" d="M305 82 V116" marker-end="url(#a24f7a)"/><path class="dg-edge" d="M382 50 H466" marker-end="url(#a24f7a)"/><path class="dg-edge" d="M382 150 H466" marker-end="url(#a24f7a)"/><path class="dg-edge" d="M612 150 L656 112" marker-end="url(#a24f7a)"/><text class="dg-small" x="20" y="210" text-anchor="start">El script solo escribe en timelines que existen: quien no lee hace semanas no ocupa memoria.</text>
+</svg>
+</div>
+<figcaption><b>Figura A24.7.</b> La segunda página empieza donde terminó la primera.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>El worker pasa la outbox a un stream, lee con un grupo de consumo, reparte por páginas y confirma al final. Una página es un script de Lua sobre varias claves.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Guardar por qué página iba: es otro dato que puede quedar desfasado, y repetir todo cuesta poco porque no cambia nada.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un script con varias claves no funciona igual en Redis Cluster, donde las claves tienen que caer en el mismo slot. Aquí hay un solo Redis.</dd></div>
+</dl>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/fanout/OutboxRelay.java"><code>package lab.twitter.fanout;
+
+import java.util.List;
+import java.util.Map;
+
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import lab.twitter.AppProps;
+
+/** Pasa los pedidos de fan-out de la outbox al stream. */
+@Component
+public class OutboxRelay {
+
+    private record Row(long tweetId, long authorId) {
+    }
+
+    private final JdbcClient jdbc;
+    private final TransactionTemplate tx;
+    private final StringRedisTemplate redis;
+    private final String stream;
+
+    public OutboxRelay(JdbcClient jdbc, TransactionTemplate tx, StringRedisTemplate redis, AppProps props) {
+        this.jdbc = jdbc;
+        this.tx = tx;
+        this.redis = redis;
+        this.stream = props.fanout().stream();
+    }
+
+    /**
+     * Publica hasta 100 pedidos. SKIP LOCKED: dos relays se reparten las filas. Si muere después del XADD y
+     * antes del commit, publica otra vez: repetir un fan-out no cambia nada.
+     */
+    public int relayOnce() {
+        Integer sent = tx.execute(status -&gt; {
+            List&lt;Row&gt; rows = jdbc.sql("""
+                    SELECT tweet_id, author_id FROM fanout_outbox
+                    ORDER BY tweet_id LIMIT 100 FOR UPDATE SKIP LOCKED""")
+                    .query((rs, i) -&gt; new Row(rs.getLong(1), rs.getLong(2)))
+                    .list();
+            for (Row row : rows) {
+                redis.opsForStream().add(stream, Map.of(
+                        "tweetId", Long.toString(row.tweetId()),
+                        "authorId", Long.toString(row.authorId())));
+                jdbc.sql("DELETE FROM fanout_outbox WHERE tweet_id = ?").param(row.tweetId()).update();
+            }
+            return rows.size();
+        });
+        return sent == null ? 0 : sent;
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/fanout/Fanout.java"><code>package lab.twitter.fanout;
+
+/** Reparte un tweet entre las timelines de los seguidores. Cuando vuelve sin excepción, terminó. */
+public interface Fanout {
+
+    void fanOut(long tweetId, long authorId);
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/fanout/FollowerPages.java"><code>package lab.twitter.fanout;
+
+import java.util.List;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+
+import lab.twitter.AppProps;
+
+/** Los seguidores de una cuenta, por páginas: cada página empieza donde terminó la anterior. */
+@Component
+public class FollowerPages {
+
+    private final JdbcClient jdbc;
+    private final int pageSize;
+
+    public FollowerPages(JdbcClient jdbc, AppProps props) {
+        this.jdbc = jdbc;
+        this.pageSize = props.fanout().pageSize();
+    }
+
+    public boolean deleted(long tweetId) {
+        return jdbc.sql("SELECT deleted_at IS NOT NULL FROM tweets WHERE id = ?").param(tweetId)
+                .query(Boolean.class).optional().orElse(true);
+    }
+
+    public List&lt;Long&gt; after(long authorId, long lastFollowerId) {
+        return jdbc.sql("""
+                SELECT follower_id FROM follows
+                WHERE followee_id = ? AND follower_id &gt; ?
+                ORDER BY follower_id LIMIT ?""")
+                .params(authorId, lastFollowerId, pageSize)
+                .query(Long.class).list();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/fanout/SequentialFanout.java"><code>package lab.twitter.fanout;
+
+import java.util.List;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
+import org.springframework.stereotype.Component;
+
+import lab.twitter.CrashPoints;
+import lab.twitter.timeline.Timelines;
+
+/** La versión tradicional: una página detrás de otra. */
+@Component
+@ConditionalOnExpression("${app.fanout.parallelism:1} &lt;= 1")
+public class SequentialFanout implements Fanout {
+
+    private static final Logger log = LoggerFactory.getLogger(SequentialFanout.class);
+
+    private final FollowerPages followers;
+    private final Timelines timelines;
+
+    public SequentialFanout(FollowerPages followers, Timelines timelines) {
+        this.followers = followers;
+        this.timelines = timelines;
+    }
+
+    @Override
+    public void fanOut(long tweetId, long authorId) {
+        if (followers.deleted(tweetId)) {
+            return;
+        }
+        long last = 0;
+        long written = 0;
+        for (int page = 1;; page++) {
+            List&lt;Long&gt; ids = followers.after(authorId, last);
+            if (ids.isEmpty()) {
+                break;
+            }
+            CrashPoints.haltIfAsked("fanout-pagina-" + page);
+            written += timelines.push(ids, List.of(tweetId));
+            last = ids.getLast();
+        }
+        log.info("Tweet {} repartido en {} timelines", tweetId, written);
+    }
+}</code></pre>
+<p>El interruptor de la falla 1.</p>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/CrashPoints.java"><code>package lab.twitter;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Los experimentos de caídas. Si existe /tmp/detener-&amp;lt;punto&amp;gt;, el proceso borra el archivo y muere ahí mismo,
+ * sin apagarse en orden, como si se cortara la luz. El archivo se crea desde afuera, con touch.
+ */
+public final class CrashPoints {
+
+    private static final Logger log = LoggerFactory.getLogger(CrashPoints.class);
+
+    private CrashPoints() {
+    }
+
+    public static void haltIfAsked(String point) {
+        Path flag = Path.of(System.getProperty("java.io.tmpdir"), "detener-" + point);
+        try {
+            if (Files.deleteIfExists(flag)) {
+                log.error("Encontré {}: me detengo aquí", flag);
+                Runtime.getRuntime().halt(1);
+            }
+        } catch (IOException e) {
+            log.warn("No pude revisar {}: {}", flag, e.getMessage());
+        }
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/fanout/FanoutConsumer.java"><code>package lab.twitter.fanout;
+
+import java.util.List;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.core.NestedExceptionUtils;
+import org.springframework.dao.DataAccessException;
+import org.springframework.data.domain.Range;
+import org.springframework.data.redis.connection.RedisStreamCommands.XClaimOptions;
+import org.springframework.data.redis.connection.stream.Consumer;
+import org.springframework.data.redis.connection.stream.MapRecord;
+import org.springframework.data.redis.connection.stream.PendingMessage;
+import org.springframework.data.redis.connection.stream.ReadOffset;
+import org.springframework.data.redis.connection.stream.StreamOffset;
+import org.springframework.data.redis.connection.stream.StreamReadOptions;
+import org.springframework.data.redis.core.StreamOperations;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.stereotype.Component;
+
+import lab.twitter.AppProps;
+
+/** El grupo de consumo del stream: leer, repartir y recién entonces confirmar. */
+@Component
+public class FanoutConsumer {
+
+    private static final Logger log = LoggerFactory.getLogger(FanoutConsumer.class);
+
+    private final StreamOperations&lt;String, String, String&gt; streams;
+    private final Fanout fanout;
+    private final AppProps.Fanout config;
+    private final String name = System.getenv().getOrDefault("HOSTNAME", "local");
+
+    public FanoutConsumer(StringRedisTemplate redis, Fanout fanout, AppProps props) {
+        this.streams = redis.opsForStream();
+        this.fanout = fanout;
+        this.config = props.fanout();
+    }
+
+    /** XGROUP CREATE fanout fanout 0 MKSTREAM. Si ya existe, Redis contesta BUSYGROUP y no pasa nada. */
+    public void ensureGroup() {
+        try {
+            streams.createGroup(config.stream(), ReadOffset.from("0"), config.group());
+        } catch (DataAccessException e) {
+            if (!String.valueOf(NestedExceptionUtils.getMostSpecificCause(e).getMessage()).contains("BUSYGROUP")) {
+                throw e;
+            }
+        }
+    }
+
+    /** Lee una entrada nueva, esperando como mucho block. Devuelve cuántas leyó. */
+    public int pollOnce() {
+        List&lt;MapRecord&lt;String, String, String&gt;&gt; records = streams.read(
+                Consumer.from(config.group(), name),
+                StreamReadOptions.empty().count(1).block(config.block()),
+                StreamOffset.create(config.stream(), ReadOffset.lastConsumed()));
+        if (records == null) {
+            return 0;
+        }
+        records.forEach(this::process);
+        return records.size();
+    }
+
+    /** Reclama lo que quedó sin confirmar más de claim-idle: su worker murió o su intento falló. */
+    public int reapOnce() {
+        int claimed = 0;
+        for (PendingMessage pending : streams.pending(config.stream(), config.group(), Range.unbounded(), 10,
+                config.claimIdle())) {
+            List&lt;MapRecord&lt;String, String, String&gt;&gt; records = streams.claim(config.stream(), config.group(), name,
+                    XClaimOptions.minIdle(config.claimIdle()).ids(pending.getId()));
+            if (!records.isEmpty()) {
+                log.info("Reclamé {} de {}", pending.getIdAsString(), pending.getConsumerName());
+                process(records.getFirst());
+                claimed++;
+            }
+        }
+        return claimed;
+    }
+
+    private void process(MapRecord&lt;String, String, String&gt; record) {
+        fanout.fanOut(Long.parseLong(record.getValue().get("tweetId")),
+                Long.parseLong(record.getValue().get("authorId")));
+        // Solo si fanOut no lanzó: una entrada a medias se queda pendiente.
+        streams.acknowledge(config.stream(), config.group(), record.getId());
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/fanout/Worker.java"><code>package lab.twitter.fanout;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.SmartLifecycle;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Component;
+
+import lab.twitter.AppProps;
+
+/** El hilo del worker: publica lo de la outbox, rescata lo colgado y reparte lo nuevo. */
+@Component
+@Profile("worker")
+public class Worker implements SmartLifecycle {
+
+    private static final Logger log = LoggerFactory.getLogger(Worker.class);
+    private static final Path ALIVE = Path.of("/tmp/alive");
+
+    private final OutboxRelay relay;
+    private final FanoutConsumer consumer;
+    private final boolean background;
+
+    private volatile boolean running;
+    private Thread thread;
+
+    public Worker(OutboxRelay relay, FanoutConsumer consumer, AppProps props) {
+        this.relay = relay;
+        this.consumer = consumer;
+        this.background = props.background();
+    }
+
+    private void loop() {
+        // Al arrancar y después de un error: si Redis perdió sus datos, el grupo ya no está.
+        boolean needGroup = true;
+        while (running) {
+            try {
+                beat();
+                if (needGroup) {
+                    consumer.ensureGroup();
+                    needGroup = false;
+                }
+                relay.relayOnce();
+                consumer.reapOnce();
+                consumer.pollOnce();
+            } catch (RuntimeException e) {
+                needGroup = true;
+                log.warn("Vuelta fallida ({}); pruebo en 1 s", e.getMessage());
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException interrupted) {
+                    return;
+                }
+            }
+        }
+    }
+
+    // Lo que mira el healthcheck de compose.
+    private void beat() {
+        try {
+            if (Files.notExists(ALIVE)) {
+                Files.createFile(ALIVE);
+            }
+            Files.setLastModifiedTime(ALIVE, FileTime.from(Instant.now()));
+        } catch (IOException e) {
+            log.debug("No pude tocar {}: {}", ALIVE, e.getMessage());
+        }
+    }
+
+    @Override
+    public void start() {
+        running = true;
+        thread = Thread.ofPlatform().name("fanout").start(this::loop);
+    }
+
+    @Override
+    public void stop() {
+        running = false;
+        try {
+            thread.join(10_000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+
+    @Override
+    public boolean isAutoStartup() {
+        return background;
+    }
+}</code></pre>
+<h3 id="paso-leer">Paso 6. Leer, mezclar y reconstruir</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 225" role="img" aria-labelledby="a24f8t a24f8d">
+<title id="a24f8t">La lectura híbrida</title>
+<desc id="a24f8d">Se juntan los ids de la timeline de Redis con los tweets recientes de las cuentas famosas seguidas, se ordenan por id y se hidratan en una sola consulta.</desc>
+<defs><marker id="a24f8a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-cache)" x="20" y="20" width="190" height="60" rx="8"/><text class="dg-label" x="115.0" y="46.0" text-anchor="middle">tl:{yo} en Redis</text><text class="dg-tiny" x="115.0" y="64.0" text-anchor="middle">lo que repartió el fan-out</text><rect class="dg-layer" style="--c: var(--l-db)" x="20" y="120" width="190" height="60" rx="8"/><text class="dg-label" x="115.0" y="146.0" text-anchor="middle">PostgreSQL</text><text class="dg-tiny" x="115.0" y="164.0" text-anchor="middle">tweets de famosas</text><rect class="dg-layer" style="--c: var(--l-service)" x="290" y="70" width="150" height="60" rx="8"/><text class="dg-label" x="365.0" y="96.0" text-anchor="middle">Mezcla</text><text class="dg-tiny" x="365.0" y="114.0" text-anchor="middle">por id, sin repetir</text><rect class="dg-layer" style="--c: var(--l-service)" x="520" y="70" width="110" height="60" rx="8"/><text class="dg-label" x="575.0" y="96.0" text-anchor="middle">Hidratar</text><text class="dg-tiny" x="575.0" y="114.0" text-anchor="middle">1 consulta</text><rect class="dg-layer" style="--c: var(--l-client)" x="690" y="70" width="60" height="60" rx="8"/><text class="dg-label" x="720.0" y="96.0" text-anchor="middle">20</text><text class="dg-tiny" x="720.0" y="114.0" text-anchor="middle">ids</text><path class="dg-edge" d="M212 50 L286 88" marker-end="url(#a24f8a)"/><path class="dg-edge" d="M212 150 L286 112" marker-end="url(#a24f8a)"/><path class="dg-edge" d="M442 100 H516" marker-end="url(#a24f8a)"/><path class="dg-edge" d="M632 100 H686" marker-end="url(#a24f8a)"/><text class="dg-small" x="20" y="210" text-anchor="start">El filtro de borrados y de cuentas que ya no sigues va en la consulta que hidrata.</text>
+</svg>
+</div>
+<figcaption><b>Figura A24.8.</b> Dos fuentes, un solo orden.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Leer de Redis, juntar lo de las famosas y traer el texto de todo en una consulta (<a href="../modules/m30-twitter.html#hidratar">M30</a>).</dd></div>
+<div><dt>Lo que descartas</dt><dd>Una consulta por tweet (el N+1), y guardar el texto en cada timeline.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Los tweets filtrados dejan la página corta: por eso <code>fromRedis</code> sigue pidiendo lotes hasta llenarla.</dd></div>
+</dl>
+<p>Una timeline que no existe no está vacía: hay que reconstruirla (<a href="../modules/m30-twitter.html#reconstruccion">M30</a>). El orden importa.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 342" role="img" aria-labelledby="a24f9t a24f9d">
+<title id="a24f9t">Reconstruir sin perder lo que llega en medio</title>
+<desc id="a24f9d">La api abre la timeline con el centinela antes de consultar la base. Un fan-out que llega en medio ya encuentra la clave y escribe en ella.</desc>
+<defs><marker id="a24f9-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a24f9-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a24f9-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a24f9-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">api</text>
+<path class="dg-frame" d="M70.0 40 V332"/>
+<rect class="dg-box" x="218.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="280.0" y="29" text-anchor="middle" style="font-size:13.5px">Redis</text>
+<path class="dg-frame" d="M280.0 40 V332"/>
+<rect class="dg-box" x="428.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="490.0" y="29" text-anchor="middle" style="font-size:13.5px">PostgreSQL</text>
+<path class="dg-frame" d="M490.0 40 V332"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">worker</text>
+<path class="dg-frame" d="M700.0 40 V332"/>
+<path class="dg-edge" d="M73.0 72 L275.0 72" marker-end="url(#a24f9-a)"/>
+<rect x="126.1" y="55" width="97.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="66" text-anchor="middle">SET tllock NX</text>
+<path class="dg-edge" d="M73.0 106 L275.0 106" marker-end="url(#a24f9-a)"/>
+<rect x="89.80000000000001" y="89" width="170.39999999999998" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="100" text-anchor="middle">1. abrir: ZADD centinela</text>
+<path class="dg-edge" d="M73.0 140 L485.0 140" marker-end="url(#a24f9-a)"/>
+<rect x="221.2" y="123" width="117.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="280.0" y="134" text-anchor="middle">2. consultar ids</text>
+<path class="dg-edge" style="stroke:var(--l-queue);stroke-dasharray:6 4" d="M697.0 174 L285.0 174" marker-end="url(#a24f9-q)"/>
+<rect x="431.2" y="157" width="117.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="490.0" y="168" text-anchor="middle">ZADD tweet nuevo</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M487.0 208 L75.0 208" marker-end="url(#a24f9-r)"/>
+<rect x="264.1" y="191" width="31.799999999999997" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="280.0" y="202" text-anchor="middle">ids</text>
+<path class="dg-edge" d="M73.0 242 L275.0 242" marker-end="url(#a24f9-a)"/>
+<rect x="132.7" y="225" width="84.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="236" text-anchor="middle">3. ZADD ids</text>
+<path class="dg-edge" d="M73.0 276 L275.0 276" marker-end="url(#a24f9-a)"/>
+<rect x="132.7" y="259" width="84.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="270" text-anchor="middle">4. SET tlok</text>
+</svg>
+</div>
+<figcaption><b>Figura A24.9.</b> Primero se abre, después se consulta.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/timeline/TimelineService.java"><code>package lab.twitter.timeline;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.NavigableMap;
+import java.util.TreeMap;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.stereotype.Service;
+
+import lab.twitter.AppProps;
+import lab.twitter.tweets.Tweet;
+import lab.twitter.tweets.TweetRepository;
+
+/** Leer: la timeline de Redis, mezclada con los tweets de las cuentas famosas que sigue. */
+@Service
+public class TimelineService {
+
+    private static final Logger log = LoggerFactory.getLogger(TimelineService.class);
+
+    private final Timelines timelines;
+    private final TweetRepository tweets;
+    private final StringRedisTemplate redis;
+    private final int maxEntries;
+
+    public TimelineService(Timelines timelines, TweetRepository tweets, StringRedisTemplate redis, AppProps props) {
+        this.timelines = timelines;
+        this.tweets = tweets;
+        this.redis = redis;
+        this.maxEntries = props.timeline().maxEntries();
+    }
+
+    public List&lt;Tweet&gt; page(long me, long before, int limit) {
+        List&lt;Tweet&gt; pushed = timelines.isReady(me) || rebuild(me)
+                ? fromRedis(me, before, limit)
+                // Otra request la está reconstruyendo: esta lee de la base, sin escribir.
+                : tweets.visible(me, tweets.recentForTimeline(me, maxEntries).stream()
+                        .filter(id -&gt; id &lt; before).limit(limit).toList());
+
+        NavigableMap&lt;Long, Tweet&gt; merged = new TreeMap&lt;&gt;(Comparator.reverseOrder());
+        pushed.forEach(t -&gt; merged.put(Long.parseLong(t.id()), t));
+        // Una cuenta que se hizo famosa tiene tweets viejos en las dos fuentes: el mapa los junta.
+        tweets.fromCelebrities(me, before, limit).forEach(t -&gt; merged.put(Long.parseLong(t.id()), t));
+        return merged.values().stream().limit(limit).toList();
+    }
+
+    /** Pide lotes hasta juntar limit tweets visibles: los borrados y los filtrados dejan huecos. */
+    private List&lt;Tweet&gt; fromRedis(long me, long before, int limit) {
+        List&lt;Tweet&gt; found = new ArrayList&lt;&gt;();
+        long cursor = before;
+        while (found.size() &lt; limit) {
+            List&lt;Long&gt; ids = timelines.read(me, cursor, limit);
+            if (ids.isEmpty()) {
+                break;
+            }
+            found.addAll(tweets.visible(me, ids));
+            cursor = ids.getLast();
+        }
+        timelines.touch(me);
+        return found;
+    }
+
+    /** Fan-out en lectura, una sola vez. El lock evita que dos requests hagan el mismo trabajo. */
+    public boolean rebuild(long me) {
+        String lock = "tllock:" + me;
+        if (!Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(lock, "1", Duration.ofSeconds(10)))) {
+            return false;
+        }
+        try {
+            // Primero se abre y después se consulta: lo que se publique en medio entra por el fan-out.
+            timelines.open(me);
+            List&lt;Long&gt; ids = tweets.recentForTimeline(me, maxEntries);
+            timelines.push(List.of(me), ids);
+            timelines.markReady(me);
+            log.info("Reconstruí la timeline de {} con {} tweets", me, ids.size());
+            return true;
+        } finally {
+            redis.delete(lock);
+        }
+    }
+}</code></pre>
+<h3 id="paso-follows">Paso 7. Seguir, dejar de seguir y borrar</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 155" role="img" aria-labelledby="a24f10t a24f10d">
+<title id="a24f10t">Borrar y dejar de seguir se resuelven al leer</title>
+<desc id="a24f10d">La timeline conserva el id del tweet borrado; la consulta que trae el texto lo descarta.</desc>
+<defs><marker id="a24f10a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-cache)" x="20" y="40" width="190" height="70" rx="8"/><text class="dg-label" x="115.0" y="71.0" text-anchor="middle">timeline</text><text class="dg-tiny" x="115.0" y="89.0" text-anchor="middle">ids 101, 102, 103</text><rect class="dg-layer" style="--c: var(--l-db)" x="290" y="40" width="200" height="70" rx="8"/><text class="dg-label" x="390.0" y="63.0" text-anchor="middle">consulta que hidrata</text><text class="dg-tiny" x="390.0" y="81.0" text-anchor="middle">deleted_at IS NULL</text><text class="dg-tiny" x="390.0" y="96.0" text-anchor="middle">y todavía lo sigo</text><rect class="dg-layer" style="--c: var(--l-client)" x="570" y="40" width="180" height="70" rx="8"/><text class="dg-label" x="660.0" y="71.0" text-anchor="middle">respuesta</text><text class="dg-tiny" x="660.0" y="89.0" text-anchor="middle">101 y 103</text><path class="dg-edge" d="M212 75 H286" marker-end="url(#a24f10a)"/><path class="dg-edge" d="M492 75 H566" marker-end="url(#a24f10a)"/><text class="dg-small" x="20" y="140" text-anchor="start">102 se borró: su id sigue en millones de copias posibles, pero ninguna lectura lo devuelve.</text>
+</svg>
+</div>
+<figcaption><b>Figura A24.10.</b> No se persiguen las copias.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Seguir actualiza el contador y la marca de famosa en la misma transacción (<a href="../modules/m30-twitter.html#hibrido-umbral">M30</a>). Borrar y dejar de seguir se resuelven al leer.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Perseguir cada copia en cada timeline, y desmarcar a una famosa que baja del umbral.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Lo que una cuenta publicó siendo famosa no se repartió nunca: si la marca se quitara, desaparecería.</dd></div>
+</dl>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/follows/FollowService.java"><code>package lab.twitter.follows;
+
+import java.util.List;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import lab.twitter.AppProps;
+import lab.twitter.timeline.Timelines;
+import lab.twitter.tweets.NotFoundException;
+import lab.twitter.tweets.TweetRepository;
+
+@Service
+public class FollowService {
+
+    private final JdbcClient jdbc;
+    private final TransactionTemplate tx;
+    private final TweetRepository tweets;
+    private final Timelines timelines;
+    private final int threshold;
+    private final int maxEntries;
+
+    public FollowService(JdbcClient jdbc, TransactionTemplate tx, TweetRepository tweets, Timelines timelines,
+            AppProps props) {
+        this.jdbc = jdbc;
+        this.tx = tx;
+        this.tweets = tweets;
+        this.timelines = timelines;
+        this.threshold = props.celebrityThreshold();
+        this.maxEntries = props.timeline().maxEntries();
+    }
+
+    public long createUser(String handle) {
+        return jdbc.sql("INSERT INTO users (handle) VALUES (?) RETURNING id").param(handle)
+                .query(Long.class).single();
+    }
+
+    public void follow(long me, long target) {
+        requireUser(me);
+        requireUser(target);
+        Boolean added = tx.execute(status -&gt; {
+            int rows = jdbc.sql("INSERT INTO follows (follower_id, followee_id) VALUES (?, ?) ON CONFLICT DO NOTHING")
+                    .params(me, target).update();
+            if (rows == 1) {
+                jdbc.sql("""
+                        UPDATE users SET followers_count = followers_count + 1,
+                               celebrity = celebrity OR followers_count + 1 &gt;= ?
+                        WHERE id = ?""")
+                        .params(threshold, target).update();
+            }
+            return rows == 1;
+        });
+        boolean celebrity = jdbc.sql("SELECT celebrity FROM users WHERE id = ?").param(target)
+                .query(Boolean.class).single();
+        if (Boolean.TRUE.equals(added) &amp;&amp; !celebrity) {
+            // Lo que ya había publicado entra a la timeline del seguidor nuevo.
+            timelines.push(List.of(me), tweets.recentBy(target, 50));
+        }
+    }
+
+    public void unfollow(long me, long target) {
+        Boolean removed = tx.execute(status -&gt; {
+            int rows = jdbc.sql("DELETE FROM follows WHERE follower_id = ? AND followee_id = ?")
+                    .params(me, target).update();
+            if (rows == 1) {
+                jdbc.sql("UPDATE users SET followers_count = followers_count - 1 WHERE id = ?")
+                        .param(target).update();
+            }
+            return rows == 1;
+        });
+        if (Boolean.TRUE.equals(removed)) {
+            // Limpieza, no garantía: si un fan-out en vuelo los vuelve a poner, la lectura los filtra.
+            timelines.remove(me, tweets.recentBy(target, maxEntries));
+        }
+    }
+
+    private void requireUser(long id) {
+        if (jdbc.sql("SELECT count(*) FROM users WHERE id = ?").param(id).query(Long.class).single() == 0) {
+            throw new NotFoundException("el usuario " + id);
+        }
+    }
+}</code></pre>
+<h3 id="paso-contadores">Paso 8. Los contadores</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 260" role="img" aria-labelledby="a24f11t a24f11d">
+<title id="a24f11t">Contadores con write-behind</title>
+<desc id="a24f11d">El like se guarda como fila y suma en un hash de Redis. Cada segundo el hash se renombra a un lote con id, que se aplica una sola vez en PostgreSQL. La conciliación recuenta desde la tabla likes.</desc>
+<defs><marker id="a24f11a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-client)" x="20" y="30" width="120" height="60" rx="8"/><text class="dg-label" x="80.0" y="56.0" text-anchor="middle">PUT like</text><text class="dg-tiny" x="80.0" y="74.0" text-anchor="middle">api</text><rect class="dg-layer" style="--c: var(--l-db)" x="200" y="30" width="130" height="60" rx="8"/><text class="dg-label" x="265.0" y="56.0" text-anchor="middle">likes</text><text class="dg-tiny" x="265.0" y="74.0" text-anchor="middle">fila, la verdad</text><rect class="dg-layer" style="--c: var(--l-cache)" x="390" y="30" width="150" height="60" rx="8"/><text class="dg-label" x="465.0" y="56.0" text-anchor="middle">likes:pending</text><text class="dg-tiny" x="465.0" y="74.0" text-anchor="middle">HINCRBY +1</text><rect class="dg-layer" style="--c: var(--l-cache)" x="390" y="140" width="150" height="60" rx="8"/><text class="dg-label" x="465.0" y="166.0" text-anchor="middle">likes:flushing</text><text class="dg-tiny" x="465.0" y="184.0" text-anchor="middle">batch = uuid</text><rect class="dg-layer" style="--c: var(--l-db)" x="600" y="140" width="150" height="60" rx="8"/><text class="dg-label" x="675.0" y="166.0" text-anchor="middle">tweet_counts</text><text class="dg-tiny" x="675.0" y="184.0" text-anchor="middle">+ lote, 1 vez</text><path class="dg-edge" d="M142 60 H196" marker-end="url(#a24f11a)"/><path class="dg-edge" d="M332 60 H386" marker-end="url(#a24f11a)"/><path class="dg-edge" d="M465 92 V136" marker-end="url(#a24f11a)"/><text class="dg-tiny" x="478" y="118" text-anchor="start">RENAME, c/1 s</text><path class="dg-edge" d="M542 170 H596" marker-end="url(#a24f11a)"/><path class="dg-edge" stroke-dasharray="6 4" d="M265 92 V224 H675 V204" marker-end="url(#a24f11a)"/><text class="dg-small" x="300" y="242" text-anchor="start">conciliación: recontar desde likes, c/30 s</text>
+</svg>
+</div>
+<figcaption><b>Figura A24.11.</b> La fila es la verdad; el número es un resumen que se puede rehacer.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>La fila en <code>likes</code> es la verdad; el número se acumula en Redis y se vuelca cada segundo como un lote con id (<a href="../modules/m30-twitter.html#contadores">M30</a>). <span class="badge badge--ref">Diseño de referencia</span></dd></div>
+<div><dt>Lo que descartas</dt><dd>Un <code>UPDATE</code> por like, que pone todas las escrituras de un tweet viral sobre la misma fila.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>El número se atrasa un segundo, y si Redis pierde las sumas queda corto hasta que la conciliación recuenta. La conciliación recorre todos los tweets: sirve para el laboratorio, no para millones.</dd></div>
+</dl>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/counters/Likes.java"><code>package lab.twitter.counters;
+
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+
+import lab.twitter.tweets.NotFoundException;
+
+/** La fila de likes es la verdad. El número se acumula en Redis y se vuelca cada segundo. */
+@Service
+public class Likes {
+
+    static final String PENDING = "likes:pending";
+
+    private final JdbcClient jdbc;
+    private final StringRedisTemplate redis;
+
+    public Likes(JdbcClient jdbc, StringRedisTemplate redis) {
+        this.jdbc = jdbc;
+        this.redis = redis;
+    }
+
+    public void like(long userId, long tweetId) {
+        int rows = jdbc.sql("""
+                INSERT INTO likes (user_id, tweet_id)
+                SELECT ?, id FROM tweets WHERE id = ? AND deleted_at IS NULL
+                ON CONFLICT DO NOTHING""")
+                .params(userId, tweetId).update();
+        if (rows == 1) {
+            count(tweetId, 1);
+        } else if (jdbc.sql("SELECT count(*) FROM tweets WHERE id = ? AND deleted_at IS NULL").param(tweetId)
+                .query(Long.class).single() == 0) {
+            throw new NotFoundException("el tweet " + tweetId);
+        }
+    }
+
+    public void unlike(long userId, long tweetId) {
+        if (jdbc.sql("DELETE FROM likes WHERE user_id = ? AND tweet_id = ?").params(userId, tweetId).update() == 1) {
+            count(tweetId, -1);
+        }
+    }
+
+    // Entre el commit de la fila y este HINCRBY no hay transacción: lo que se pierda, lo arregla la conciliación.
+    private void count(long tweetId, long delta) {
+        redis.opsForHash().increment(PENDING, Long.toString(tweetId), delta);
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/counters/CounterFlusher.java"><code>package lab.twitter.counters;
+
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.UUID;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import lab.twitter.AppProps;
+
+/** Write-behind: aparta lo acumulado como un lote con nombre y lo suma en PostgreSQL una sola vez. */
+@Component
+public class CounterFlusher {
+
+    static final String FLUSHING = "likes:flushing";
+    private static final String BATCH = "batch";
+
+    /** Si no hay un lote a medias, convierte lo pendiente en uno. Devuelve 1 si hay lote para aplicar. */
+    private static final RedisScript&lt;Long&gt; CLAIM = new DefaultRedisScript&lt;&gt;("""
+            if redis.call('EXISTS', KEYS[2]) == 0 then
+              if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+              redis.call('RENAME', KEYS[1], KEYS[2])
+              redis.call('HSET', KEYS[2], 'batch', ARGV[1])
+            end
+            return 1
+            """, Long.class);
+
+    /** Borra el lote solo si sigue siendo el que se aplicó. */
+    private static final RedisScript&lt;Long&gt; DROP = new DefaultRedisScript&lt;&gt;("""
+            if redis.call('HGET', KEYS[1], 'batch') == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+            return 0
+            """, Long.class);
+
+    private static final Logger log = LoggerFactory.getLogger(CounterFlusher.class);
+
+    private final JdbcClient jdbc;
+    private final TransactionTemplate tx;
+    private final StringRedisTemplate redis;
+    private final long quietMs;
+
+    public CounterFlusher(JdbcClient jdbc, TransactionTemplate tx, StringRedisTemplate redis, AppProps props) {
+        this.jdbc = jdbc;
+        this.tx = tx;
+        this.redis = redis;
+        this.quietMs = props.counters().quiet().toMillis();
+    }
+
+    public int flushOnce() {
+        Long ready = redis.execute(CLAIM, List.of(Likes.PENDING, FLUSHING), UUID.randomUUID().toString());
+        if (ready == null || ready == 0) {
+            return 0;
+        }
+        Map&lt;Object, Object&gt; entries = redis.opsForHash().entries(FLUSHING);
+        Object batch = entries.remove(BATCH);
+        if (batch == null) {
+            return 0;
+        }
+        // En orden de id: las filas se bloquean siempre en el mismo orden.
+        TreeMap&lt;Long, Long&gt; deltas = new TreeMap&lt;&gt;();
+        entries.forEach((id, delta) -&gt; deltas.put(Long.parseLong((String) id), Long.parseLong((String) delta)));
+        apply(UUID.fromString((String) batch), deltas);
+        redis.execute(DROP, List.of(FLUSHING), batch);
+        return deltas.size();
+    }
+
+    /** El id del lote y las sumas, en la misma transacción. Un lote repetido no suma. */
+    boolean apply(UUID batch, TreeMap&lt;Long, Long&gt; deltas) {
+        Boolean applied = tx.execute(status -&gt; {
+            if (jdbc.sql("INSERT INTO counter_batches (batch_id) VALUES (?) ON CONFLICT DO NOTHING")
+                    .param(batch).update() == 0) {
+                return false;
+            }
+            deltas.forEach((tweetId, delta) -&gt; jdbc.sql("""
+                    INSERT INTO tweet_counts (tweet_id, likes) VALUES (?, ?)
+                    ON CONFLICT (tweet_id) DO UPDATE SET likes = tweet_counts.likes + excluded.likes""")
+                    .params(tweetId, delta).update());
+            return true;
+        });
+        return Boolean.TRUE.equals(applied);
+    }
+
+    /**
+     * Recuenta desde la tabla likes. Salta los tweets que todavía se mueven: con un like reciente o con una
+     * suma sin volcar, el recuento sumaría dos veces.
+     */
+    public int reconcileOnce() {
+        List&lt;long[]&gt; wrong = jdbc.sql("""
+                SELECT t.id, count(l.user_id)
+                FROM tweets t
+                LEFT JOIN likes l ON l.tweet_id = t.id
+                LEFT JOIN tweet_counts c ON c.tweet_id = t.id
+                GROUP BY t.id, c.likes
+                HAVING count(l.user_id) &lt;&gt; coalesce(c.likes, 0)
+                   AND coalesce(max(l.created_at), 'epoch') &lt; now() - make_interval(secs =&gt; ? / 1000.0)""")
+                .param(quietMs)
+                .query((rs, i) -&gt; new long[] {rs.getLong(1), rs.getLong(2)})
+                .list();
+        int fixed = 0;
+        for (long[] row : wrong) {
+            String id = Long.toString(row[0]);
+            if (redis.opsForHash().hasKey(Likes.PENDING, id) || redis.opsForHash().hasKey(FLUSHING, id)) {
+                continue;
+            }
+            jdbc.sql("""
+                    INSERT INTO tweet_counts (tweet_id, likes) VALUES (?, ?)
+                    ON CONFLICT (tweet_id) DO UPDATE SET likes = excluded.likes""")
+                    .params(row[0], row[1]).update();
+            log.info("Corregí el contador del tweet {}: {}", id, row[1]);
+            fixed++;
+        }
+        return fixed;
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/counters/CounterSchedule.java"><code>package lab.twitter.counters;
+
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+/** Los relojes del worker. En las pruebas no existe: cada una llama a mano. */
+@Component
+@Profile("worker")
+@ConditionalOnProperty(name = "app.background", havingValue = "true")
+public class CounterSchedule {
+
+    private final CounterFlusher flusher;
+
+    public CounterSchedule(CounterFlusher flusher) {
+        this.flusher = flusher;
+    }
+
+    @Scheduled(fixedDelayString = "${app.counters.flush-every-ms}")
+    void flush() {
+        flusher.flushOnce();
+    }
+
+    @Scheduled(fixedDelayString = "${app.counters.reconcile-every-ms}",
+            initialDelayString = "${app.counters.reconcile-every-ms}")
+    void reconcile() {
+        flusher.reconcileOnce();
+    }
+}</code></pre>
+<h3 id="paso-api">Paso 9. La API y el primer arranque</h3>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/web/ApiController.java"><code>package lab.twitter.web;
+
+import java.util.List;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+import lab.twitter.counters.Likes;
+import lab.twitter.follows.FollowService;
+import lab.twitter.ids.Ids;
+import lab.twitter.timeline.TimelineService;
+import lab.twitter.tweets.Tweet;
+import lab.twitter.tweets.TweetService;
+
+/**
+ * X-User dice quién llama. Es un atajo del laboratorio: cualquiera puede escribir cualquier número.
+ * En un sistema real sale de una sesión o de un token que el servidor verifica.
+ */
+@RestController
+public class ApiController {
+
+    public record NewUser(@NotBlank @Size(max = 30) String handle) {
+    }
+
+    public record NewTweet(@NotBlank @Size(max = 280) String body) {
+    }
+
+    public record Page(List&lt;Tweet&gt; tweets, String next) {
+    }
+
+    private final TweetService tweets;
+    private final FollowService follows;
+    private final TimelineService timelines;
+    private final Likes likes;
+    private final Ids ids;
+
+    public ApiController(TweetService tweets, FollowService follows, TimelineService timelines, Likes likes,
+            Ids ids) {
+        this.tweets = tweets;
+        this.follows = follows;
+        this.timelines = timelines;
+        this.likes = likes;
+        this.ids = ids;
+    }
+
+    @GetMapping("/healthz")
+    public String health() {
+        return "worker-id " + ids.workerId();
+    }
+
+    @PostMapping("/api/users")
+    @ResponseStatus(HttpStatus.CREATED)
+    public String createUser(@Valid @RequestBody NewUser user) {
+        return Long.toString(follows.createUser(user.handle()));
+    }
+
+    @PostMapping("/api/tweets")
+    @ResponseStatus(HttpStatus.CREATED)
+    public Tweet publish(@RequestHeader("X-User") long me, @Valid @RequestBody NewTweet tweet) {
+        return tweets.publish(me, tweet.body());
+    }
+
+    @GetMapping("/api/tweets/{id}")
+    public Tweet get(@PathVariable long id) {
+        return tweets.get(id);
+    }
+
+    @DeleteMapping("/api/tweets/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void delete(@RequestHeader("X-User") long me, @PathVariable long id) {
+        tweets.delete(id, me);
+    }
+
+    @PutMapping("/api/follows/{target}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void follow(@RequestHeader("X-User") long me, @PathVariable long target) {
+        follows.follow(me, target);
+    }
+
+    @DeleteMapping("/api/follows/{target}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void unfollow(@RequestHeader("X-User") long me, @PathVariable long target) {
+        follows.unfollow(me, target);
+    }
+
+    /** next es el id del último tweet: la página siguiente pide before=next. */
+    @GetMapping("/api/timeline")
+    public Page timeline(@RequestHeader("X-User") long me,
+            @RequestParam(defaultValue = "9223372036854775807") long before,
+            @RequestParam(defaultValue = "20") int limit) {
+        int size = Math.clamp(limit, 1, 100);
+        List&lt;Tweet&gt; page = timelines.page(me, before, size);
+        return new Page(page, page.size() &lt; size ? null : page.getLast().id());
+    }
+
+    @PutMapping("/api/tweets/{id}/like")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void like(@RequestHeader("X-User") long me, @PathVariable long id) {
+        likes.like(me, id);
+    }
+
+    @DeleteMapping("/api/tweets/{id}/like")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void unlike(@RequestHeader("X-User") long me, @PathVariable long id) {
+        likes.unlike(me, id);
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/web/LabController.java"><code>package lab.twitter.web;
+
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import lab.twitter.ids.LabClock;
+
+/** Solo con app.lab=true: mueve el reloj del generador, no el de la máquina. */
+@RestController
+@ConditionalOnProperty(name = "app.lab", havingValue = "true")
+public class LabController {
+
+    private final LabClock clock;
+
+    public LabController(LabClock clock) {
+        this.clock = clock;
+    }
+
+    @PostMapping("/lab/clock")
+    public String offset(@RequestParam long offsetMs) {
+        clock.offset(offsetMs);
+        return "reloj del generador: " + offsetMs + " ms";
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/web/ApiExceptionHandler.java"><code>package lab.twitter.web;
+
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+import lab.twitter.ids.ClockBackwardsException;
+import lab.twitter.tweets.NotFoundException;
+
+@RestControllerAdvice
+public class ApiExceptionHandler {
+
+    @ExceptionHandler(NotFoundException.class)
+    ProblemDetail notFound(NotFoundException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
+    }
+
+    /** 503: el pedido está bien, este proceso no puede atenderlo ahora. */
+    @ExceptionHandler(ClockBackwardsException.class)
+    ProblemDetail clock(ClockBackwardsException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage());
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    ProblemDetail conflict(DataIntegrityViolationException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "la base rechazó los datos");
+    }
+}</code></pre>
+<p>Los cuatro archivos de la versión con hilos (la de la sección <a href="#hilos">La versión con hilos</a>) van en el mismo árbol; créalos antes de compilar, porque las pruebas los usan. Después, genera el wrapper de Maven, compila, levanta y carga las 101 cuentas:</p>
+<pre data-lang="bash"><code>mvn -N wrapper:wrapper
+./mvnw -DskipTests package
+docker compose up -d --build
+docker compose ps
+bash scripts/semilla.sh</code></pre>
+<p><code>docker compose ps</code> tiene que mostrar los cinco servicios como <code>healthy</code>. La semilla termina mostrando tres cuentas: <code>famosa</code> con 100 seguidores y la marca en <code>t</code>, <code>autora</code> con 40 y la marca en <code>f</code>, y la tercera sin seguidores. Los scripts usan <code>curl</code> y corren con bash (en Windows, Git Bash).</p>
+<pre data-lang="bash" data-file="scripts/lib.sh"><code># Funciones que usan los demás scripts. Se carga con: . "$(dirname "$0")/lib.sh"
+set -euo pipefail
+cd "$(dirname "$0")/.."
+API=http://localhost:8080
+
+# api MÉTODO ruta usuario [cuerpo]: imprime el cuerpo de la respuesta y, en otra línea, el estado.
+api() {
+  local extra=()
+  if [ $# -ge 4 ]; then extra=(-H 'Content-Type: application/json' -d "$4"); fi
+  curl -sS -X "$1" -H "X-User: $3" "${extra[@]}" -w '\nHTTP %{http_code}\n' "$API$2"
+}
+
+sql() { docker compose exec -T postgres psql -U app -d app -tAc "$1"; }
+
+rcli() { docker compose exec -T redis redis-cli "$@"; }
+
+# El miembro de la timeline: el id rellenado a 19 cifras.
+pad() { printf '%019d' "$1"; }
+
+# publicar usuario texto: imprime solo el id del tweet.
+publicar() {
+  api POST /api/tweets "$1" "{\"body\":\"$2\"}" | sed -n 's/.*"id":"\([0-9]*\)".*/\1/p'
+}
+
+# Leer una vez construye la timeline: el fan-out no escribe en las que no existen.
+calentar() {
+  local u
+  for u in "$@"; do api GET /api/timeline "$u" &gt; /dev/null; done
+}</code></pre>
+<pre data-lang="sql" data-file="scripts/semilla.sql"><code>-- 101 cuentas: la 1 es famosa (la siguen las otras 100) y a la 2 la siguen 40.
+TRUNCATE users, follows, tweets, fanout_outbox, likes, tweet_counts, counter_batches CASCADE;
+
+INSERT INTO users (id, handle)
+SELECT n, CASE n WHEN 1 THEN 'famosa' WHEN 2 THEN 'autora' ELSE 'cuenta' || n END
+FROM generate_series(1, 101) AS n;
+SELECT setval(pg_get_serial_sequence('users', 'id'), 101);
+
+INSERT INTO follows SELECT n, 1 FROM generate_series(2, 101) AS n;
+INSERT INTO follows SELECT n, 2 FROM generate_series(3, 42) AS n;
+
+UPDATE users u SET followers_count = (SELECT count(*) FROM follows f WHERE f.followee_id = u.id);
+-- El mismo umbral que CELEBRITY_THRESHOLD en compose.yaml.
+UPDATE users SET celebrity = followers_count &gt;= 50;</code></pre>
+<pre data-lang="bash" data-file="scripts/semilla.sh"><code>#!/usr/bin/env bash
+# Borra los datos y crea las 101 cuentas.
+. "$(dirname "$0")/lib.sh"
+docker compose exec -T postgres psql -U app -d app -q -v ON_ERROR_STOP=1 &lt; scripts/semilla.sql
+rcli FLUSHALL
+docker compose restart worker
+sql "SELECT handle, followers_count, celebrity FROM users WHERE id &lt;= 3 ORDER BY id"</code></pre>
+<p>Un recorrido a mano: la cuenta 3 sigue a la 1 y a la 2.</p>
+<pre data-lang="bash"><code>curl -s -H 'X-User: 3' http://localhost:8080/api/timeline
+curl -s -X POST -H 'X-User: 2' -H 'Content-Type: application/json' -d '{"body":"hola"}' http://localhost:8080/api/tweets
+curl -s -X POST -H 'X-User: 1' -H 'Content-Type: application/json' -d '{"body":"a todos"}' http://localhost:8080/api/tweets
+sleep 2
+curl -s -H 'X-User: 3' http://localhost:8080/api/timeline
+docker compose exec redis redis-cli ZRANGE tl:3 0 -1</code></pre>
+<p>La última lectura trae los dos tweets, con «a todos» primero. En <code>tl:3</code> están el centinela de ceros y un solo id, el de «hola»: el de la famosa nunca se copió.</p>
+<h2 id="decisiones">Decisiones guiadas</h2>
+<div data-exercise="a24-twitter"></div>
+<h2 id="comprueba">Cómo comprobar que funciona</h2>
+<h3 id="comprueba-pruebas">Las pruebas</h3>
+<p>Las pruebas levantan su propio PostgreSQL y su propio Redis con Testcontainers: necesitan Docker, no el compose. Nada corre solo; cada prueba llama al relay, al consumidor o al volcado cuando le toca.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 230" role="img" aria-labelledby="a24f16t a24f16d">
+<title id="a24f16t">Las veinte pruebas</title>
+<desc id="a24f16d">Cinco clases de prueba con 4, 5, 2, 4 y 5 pruebas.</desc>
+<defs><marker id="a24f16a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="16" width="730" height="34" rx="8"/><text class="dg-label" x="32" y="38" text-anchor="start">SnowflakeTest</text><text class="dg-small" x="260" y="38" text-anchor="start">reloj falso, sin base</text><text class="dg-small" x="738" y="38" text-anchor="end">4 pruebas</text><rect class="dg-layer" style="--c: var(--l-service)" x="20" y="58" width="730" height="34" rx="8"/><text class="dg-label" x="32" y="80" text-anchor="start">TimelineTest</text><text class="dg-small" x="260" y="80" text-anchor="start">fan-out, borrado, híbrido</text><text class="dg-small" x="738" y="80" text-anchor="end">5 pruebas</text><rect class="dg-layer" style="--c: var(--l-service)" x="20" y="100" width="730" height="34" rx="8"/><text class="dg-label" x="32" y="122" text-anchor="start">FanoutTest</text><text class="dg-small" x="260" y="122" text-anchor="start">worker muerto, dormidos</text><text class="dg-small" x="738" y="122" text-anchor="end">2 pruebas</text><rect class="dg-layer" style="--c: var(--l-service)" x="20" y="142" width="730" height="34" rx="8"/><text class="dg-label" x="32" y="164" text-anchor="start">CounterTest</text><text class="dg-small" x="260" y="164" text-anchor="start">volcado y conciliación</text><text class="dg-small" x="738" y="164" text-anchor="end">4 pruebas</text><rect class="dg-layer" style="--c: var(--l-service)" x="20" y="184" width="730" height="34" rx="8"/><text class="dg-label" x="32" y="206" text-anchor="start">ConcurrencyTest</text><text class="dg-small" x="260" y="206" text-anchor="start">N hilos a la vez</text><text class="dg-small" x="738" y="206" text-anchor="end">5 pruebas</text>
+</svg>
+</div>
+<figcaption><b>Figura A24.12.</b> Todas menos la primera usan PostgreSQL y Redis en contenedores.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/test/java/lab/twitter/TestcontainersConfig.java"><code>package lab.twitter;
+
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Bean;
+import org.springframework.test.context.DynamicPropertyRegistrar;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+@TestConfiguration(proxyBeanMethods = false)
+public class TestcontainersConfig {
+
+    @Bean
+    @ServiceConnection
+    PostgreSQLContainer postgres() {
+        return new PostgreSQLContainer("postgres:18");
+    }
+
+    @Bean
+    @ServiceConnection(name = "redis")
+    GenericContainer&lt;?&gt; redis() {
+        return new GenericContainer&lt;&gt;("redis:8.10").withExposedPorts(6379);
+    }
+
+    // Flyway tiene su propia URL en application.yaml (sin PgBouncer): aquí apunta al mismo contenedor.
+    @Bean
+    DynamicPropertyRegistrar flywayEnElContenedor(PostgreSQLContainer postgres) {
+        return registry -&gt; {
+            registry.add("spring.flyway.url", postgres::getJdbcUrl);
+            registry.add("spring.flyway.user", postgres::getUsername);
+            registry.add("spring.flyway.password", postgres::getPassword);
+        };
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/twitter/IntegrationTest.java"><code>package lab.twitter;
+
+import java.util.List;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.ActiveProfiles;
+
+import lab.twitter.fanout.FanoutConsumer;
+import lab.twitter.fanout.OutboxRelay;
+import lab.twitter.follows.FollowService;
+import lab.twitter.timeline.TimelineService;
+import lab.twitter.tweets.Tweet;
+import lab.twitter.tweets.TweetService;
+
+/**
+ * Un PostgreSQL y un Redis para todas las pruebas, y nada corre solo (background=false): cada prueba llama
+ * al relay y al consumidor cuando le toca. El umbral de cuenta famosa baja a 5 para no crear miles de cuentas.
+ */
+@SpringBootTest(properties = {"app.background=false", "app.celebrity-threshold=5", "app.fanout.page-size=2",
+        "app.fanout.block=100ms", "app.fanout.claim-idle=200ms", "app.counters.quiet=0s"})
+@ActiveProfiles({"api", "worker"})
+@Import(TestcontainersConfig.class)
+public abstract class IntegrationTest {
+
+    @Autowired
+    protected JdbcClient jdbc;
+    @Autowired
+    protected StringRedisTemplate redis;
+    @Autowired
+    protected TweetService tweets;
+    @Autowired
+    protected FollowService follows;
+    @Autowired
+    protected TimelineService timelines;
+    @Autowired
+    protected OutboxRelay relay;
+    @Autowired
+    protected FanoutConsumer consumer;
+
+    @BeforeEach
+    protected void cleanSlate() {
+        // snowflake_workers no se toca: el id de worker de este proceso sigue alquilado.
+        jdbc.sql("TRUNCATE users, follows, tweets, fanout_outbox, likes, tweet_counts, counter_batches CASCADE")
+                .update();
+        try (RedisConnection connection = redis.getConnectionFactory().getConnection()) {
+            connection.serverCommands().flushAll();
+        }
+        consumer.ensureGroup();
+    }
+
+    /** Publica lo pendiente y reparte hasta que no quede nada nuevo en el stream. */
+    protected void drain() {
+        relay.relayOnce();
+        while (consumer.pollOnce() &gt; 0) {
+            // otra entrada
+        }
+    }
+
+    protected long user(String handle) {
+        return follows.createUser(handle);
+    }
+
+    protected List&lt;String&gt; bodies(long userId) {
+        return timelines.page(userId, Long.MAX_VALUE, 20).stream().map(Tweet::body).toList();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/twitter/ids/SnowflakeTest.java"><code>package lab.twitter.ids;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.junit.jupiter.api.Test;
+
+/** Sin base ni Redis: el reloj es un número que la prueba mueve. */
+class SnowflakeTest {
+
+    private final AtomicLong clock = new AtomicLong(1_800_000_000_000L);
+
+    @Test
+    void elIdGuardaElMomentoElWorkerYLaSecuencia() {
+        Snowflake ids = new Snowflake(7, clock::get, 5, 0);
+
+        long first = ids.next();
+        long second = ids.next();
+
+        assertThat(Snowflake.millisOf(first)).isEqualTo(clock.get());
+        assertThat(Snowflake.workerOf(first)).isEqualTo(7);
+        assertThat(Snowflake.sequenceOf(first)).isZero();
+        assertThat(Snowflake.sequenceOf(second)).isOne();
+        assertThat(second).isGreaterThan(first);
+    }
+
+    @Test
+    void conElRelojAtrasNoEmite() {
+        Snowflake ids = new Snowflake(1, clock::get, 5, 0);
+        ids.next();
+        clock.addAndGet(-1_000);
+
+        assertThatThrownBy(ids::next).isInstanceOf(ClockBackwardsException.class);
+    }
+
+    @Test
+    void noRepiteElTiempoDelDuenoAnteriorDelIdDeWorker() {
+        Snowflake ids = new Snowflake(1, clock::get, 5, clock.get() + 60_000);
+
+        assertThatThrownBy(ids::next).isInstanceOf(ClockBackwardsException.class);
+    }
+
+    @Test
+    void laVersionSinLocksDaLosMismosIds() {
+        Snowflake locked = new Snowflake(3, clock::get, 5, 0);
+        AtomicSnowflake atomic = new AtomicSnowflake(3, clock::get, 5, 0);
+
+        for (int i = 0; i &lt; 100; i++) {
+            assertThat(atomic.next()).isEqualTo(locked.next());
+        }
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/twitter/TimelineTest.java"><code>package lab.twitter;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import org.junit.jupiter.api.Test;
+
+import lab.twitter.tweets.Tweet;
+
+class TimelineTest extends IntegrationTest {
+
+    @Test
+    void unTweetLlegaAlSeguidorDespuesDelFanOut() {
+        long ana = user("ana");
+        long beto = user("beto");
+        follows.follow(beto, ana);
+        assertThat(bodies(beto)).isEmpty();
+
+        tweets.publish(ana, "hola");
+
+        assertThat(bodies(ana)).containsExactly("hola");
+        assertThat(bodies(beto)).isEmpty();
+        drain();
+        assertThat(bodies(beto)).containsExactly("hola");
+    }
+
+    @Test
+    void loBorradoYLoDeQuienDejeDeSeguirNoVuelve() {
+        long ana = user("ana");
+        long caro = user("caro");
+        long beto = user("beto");
+        follows.follow(beto, ana);
+        follows.follow(beto, caro);
+        bodies(beto);
+        Tweet borrado = tweets.publish(ana, "me arrepiento");
+        tweets.publish(ana, "de ana");
+        tweets.publish(caro, "de caro");
+        drain();
+
+        tweets.delete(Long.parseLong(borrado.id()), ana);
+        follows.unfollow(beto, caro);
+
+        assertThat(bodies(beto)).containsExactly("de ana");
+    }
+
+    @Test
+    void laCuentaFamosaNoReparteYSeMezclaAlLeer() {
+        long famosa = user("famosa");
+        long beto = user("beto");
+        follows.follow(beto, famosa);
+        for (int i = 0; i &lt; 4; i++) {
+            follows.follow(user("fan" + i), famosa);
+        }
+        bodies(beto);
+
+        tweets.publish(famosa, "a todos");
+
+        assertThat(jdbc.sql("SELECT count(*) FROM fanout_outbox").query(Long.class).single()).isZero();
+        assertThat(redis.opsForZSet().size("tl:" + beto)).isOne();
+        assertThat(bodies(beto)).containsExactly("a todos");
+    }
+
+    @Test
+    void siRedisPierdeLaTimelineSeReconstruyeDeLaBase() {
+        long ana = user("ana");
+        long beto = user("beto");
+        follows.follow(beto, ana);
+        tweets.publish(ana, "uno");
+        tweets.publish(ana, "dos");
+        drain();
+        bodies(beto);
+
+        redis.delete("tl:" + beto);
+
+        assertThat(bodies(beto)).containsExactly("dos", "uno");
+        assertThat(redis.hasKey("tl:" + beto)).isTrue();
+    }
+
+    @Test
+    void laPaginaSiguienteEmpiezaDebajoDelUltimoId() {
+        long ana = user("ana");
+        for (int i = 1; i &lt;= 5; i++) {
+            tweets.publish(ana, "n" + i);
+        }
+
+        var first = timelines.page(ana, Long.MAX_VALUE, 2);
+        var second = timelines.page(ana, Long.parseLong(first.getLast().id()), 2);
+
+        assertThat(first).extracting(Tweet::body).containsExactly("n5", "n4");
+        assertThat(second).extracting(Tweet::body).containsExactly("n3", "n2");
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/twitter/FanoutTest.java"><code>package lab.twitter;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.connection.stream.Consumer;
+import org.springframework.data.redis.connection.stream.ReadOffset;
+import org.springframework.data.redis.connection.stream.StreamOffset;
+
+class FanoutTest extends IntegrationTest {
+
+    @Test
+    void loQueUnWorkerMuertoDejoSinConfirmarLoTerminaOtroSinDuplicar() throws InterruptedException {
+        long ana = user("ana");
+        List&lt;Long&gt; followers = new ArrayList&lt;&gt;();
+        for (int i = 0; i &lt; 4; i++) {
+            long follower = user("s" + i);
+            follows.follow(follower, ana);
+            bodies(follower);
+            followers.add(follower);
+        }
+        var tweet = tweets.publish(ana, "hola");
+        relay.relayOnce();
+        // Un worker que lee la entrada, escribe una sola timeline y muere: nunca manda el XACK.
+        redis.opsForStream().read(Consumer.from("fanout", "muerto"),
+                StreamOffset.create("fanout", ReadOffset.lastConsumed()));
+        redis.opsForZSet().add("tl:" + followers.getFirst(),
+                String.format("%019d", Long.parseLong(tweet.id())), 0);
+
+        Thread.sleep(Duration.ofMillis(300));
+
+        assertThat(consumer.reapOnce()).isOne();
+        for (long follower : followers) {
+            assertThat(bodies(follower)).containsExactly("hola");
+            assertThat(redis.opsForZSet().size("tl:" + follower)).isEqualTo(2);
+        }
+        assertThat(redis.opsForStream().pending("fanout", "fanout").getTotalPendingMessages()).isZero();
+    }
+
+    @Test
+    void elFanOutNoCreaTimelinesDeQuienNoLee() {
+        long ana = user("ana");
+        long dormido = user("dormido");
+        follows.follow(dormido, ana);
+
+        tweets.publish(ana, "hola");
+        drain();
+
+        assertThat(redis.hasKey("tl:" + dormido)).isFalse();
+        assertThat(bodies(dormido)).containsExactly("hola");
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/twitter/counters/CounterTest.java"><code>package lab.twitter.counters;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.UUID;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+
+import lab.twitter.IntegrationTest;
+
+class CounterTest extends IntegrationTest {
+
+    @Autowired
+    private Likes likes;
+    @Autowired
+    private CounterFlusher flusher;
+
+    private long tweetWithAuthor() {
+        return Long.parseLong(tweets.publish(user("ana"), "hola").id());
+    }
+
+    private long shown(long tweet) {
+        return tweets.get(tweet).likes();
+    }
+
+    @Test
+    void elDobleLikeCuentaUnaVezYElNumeroSeAtrasaHastaElVolcado() {
+        long tweet = tweetWithAuthor();
+        long beto = user("beto");
+
+        likes.like(beto, tweet);
+        likes.like(beto, tweet);
+
+        assertThat(shown(tweet)).isZero();
+        flusher.flushOnce();
+        assertThat(shown(tweet)).isOne();
+    }
+
+    @Test
+    void unLoteAplicadoDosVecesSumaUna() {
+        long tweet = tweetWithAuthor();
+        UUID batch = UUID.randomUUID();
+        TreeMap&lt;Long, Long&gt; deltas = new TreeMap&lt;&gt;(Map.of(tweet, 3L));
+
+        assertThat(flusher.apply(batch, deltas)).isTrue();
+        assertThat(flusher.apply(batch, deltas)).isFalse();
+        assertThat(shown(tweet)).isEqualTo(3);
+    }
+
+    @Test
+    void siRedisPierdeLoPendienteLaConciliacionLoRecupera() {
+        long tweet = tweetWithAuthor();
+        likes.like(user("beto"), tweet);
+        likes.like(user("caro"), tweet);
+        redis.delete(Likes.PENDING);
+        flusher.flushOnce();
+        assertThat(shown(tweet)).isZero();
+
+        assertThat(flusher.reconcileOnce()).isOne();
+
+        assertThat(shown(tweet)).isEqualTo(2);
+    }
+
+    @Test
+    void laConciliacionNoTocaUnTweetConSumasSinVolcar() {
+        long tweet = tweetWithAuthor();
+        likes.like(user("beto"), tweet);
+
+        assertThat(flusher.reconcileOnce()).isZero();
+        flusher.flushOnce();
+
+        assertThat(shown(tweet)).isOne();
+    }
+}</code></pre>
+<p>La quinta clase, <code>ConcurrencyTest</code>, está en <a href="#hilos">La versión con hilos</a>.</p>
+<pre data-lang="bash"><code>./mvnw verify</code></pre>
+<p>Tienen que pasar las 20 y terminar en <code>BUILD SUCCESS</code>.</p>
+<p>Las cuatro fallas se provocan contra el compose levantado, cada una con su script. Vuelve a correr <code>bash scripts/semilla.sh</code> si quieres partir de cero.</p>
+<h3 id="comprueba-worker">Falla: el worker muere a mitad del fan-out</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 376" role="img" aria-labelledby="a24f12t a24f12d">
+<title id="a24f12t">El worker muere a mitad del fan-out</title>
+<desc id="a24f12d">El worker escribe la primera página y muere. La entrada queda pendiente. Al arrancar de nuevo, la reclama y repite las dos páginas sin duplicar.</desc>
+<defs><marker id="a24f12-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a24f12-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a24f12-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a24f12-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">Redis</text>
+<path class="dg-frame" d="M70.0 40 V366"/>
+<rect class="dg-box" x="323.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="385.0" y="29" text-anchor="middle" style="font-size:13.5px">worker</text>
+<path class="dg-frame" d="M385.0 40 V366"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">PostgreSQL</text>
+<path class="dg-frame" d="M700.0 40 V366"/>
+<path class="dg-edge" d="M73.0 72 L380.0 72" marker-end="url(#a24f12-a)"/>
+<rect x="198.4" y="55" width="58.199999999999996" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="66" text-anchor="middle">entrada</text>
+<path class="dg-edge" d="M382.0 106 L75.0 106" marker-end="url(#a24f12-a)"/>
+<rect x="178.6" y="89" width="97.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="100" text-anchor="middle">ZADD página 1</text>
+<rect x="395.0" y="126" width="48" height="24" rx="3" fill="var(--paper-3)" stroke="var(--rule-strong)"/>
+<text class="dg-tiny" x="405.0" y="142">halt</text>
+<rect x="80.0" y="160" width="97" height="24" rx="3" fill="var(--paper-3)" stroke="var(--rule-strong)"/>
+<text class="dg-tiny" x="90.0" y="176">1 pendiente</text>
+<path class="dg-edge" d="M382.0 208 L75.0 208" marker-end="url(#a24f12-a)"/>
+<rect x="165.4" y="191" width="124.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="202" text-anchor="middle">XCLAIM a los 10 s</text>
+<path class="dg-edge" d="M382.0 242 L75.0 242" marker-end="url(#a24f12-a)"/>
+<rect x="152.2" y="225" width="150.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="236" text-anchor="middle">ZADD página 1 (igual)</text>
+<path class="dg-edge" d="M382.0 276 L75.0 276" marker-end="url(#a24f12-a)"/>
+<rect x="178.6" y="259" width="97.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="270" text-anchor="middle">ZADD página 2</text>
+<path class="dg-edge" d="M382.0 310 L75.0 310" marker-end="url(#a24f12-a)"/>
+<rect x="208.3" y="293" width="38.4" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="304" text-anchor="middle">XACK</text>
+</svg>
+</div>
+<figcaption><b>Figura A24.13.</b> Repetir la página 1 no duplica.</figcaption>
+</figure>
+<pre data-lang="bash" data-file="scripts/worker-muere.sh"><code>#!/usr/bin/env bash
+# Falla 1: el worker muere entre la primera y la segunda página del fan-out.
+. "$(dirname "$0")/lib.sh"
+calentar $(seq 3 42)
+docker compose exec -T worker touch /tmp/detener-fanout-pagina-2
+ID=$(publicar 2 "el worker va a morir")
+sleep 3
+M=$(pad "$ID")
+echo "worker:"; docker compose ps -a --format '{{.State}}' worker
+echo "seguidor 3 (página 1):  $(rcli ZSCORE tl:3 "$M")"
+echo "seguidor 42 (página 2): $(rcli ZSCORE tl:42 "$M")"
+echo "sin confirmar:"; rcli XPENDING fanout fanout
+
+docker compose start worker
+echo "Espero a que venza claim-idle (10 s)..."
+sleep 30
+echo "seguidor 42 (página 2): $(rcli ZSCORE tl:42 "$M")"
+echo "entradas en la timeline del seguidor 3: $(rcli ZCARD tl:3)"
+echo "sin confirmar:"; rcli XPENDING fanout fanout</code></pre>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 1: un reparto a medias</p>
+<p><b>Provócala.</b> <code>bash scripts/worker-muere.sh</code>.</p><p><b>Qué tiene que pasar.</b> El worker queda <code>exited</code>. El seguidor 3 muestra puntaje <code>0</code> y el 42 una línea vacía; <code>XPENDING</code> cuenta una entrada. Al volver, el 42 la tiene y los pendientes quedan en cero. Si partiste de la semilla, la timeline del 3 tiene 2 entradas, el centinela y el tweet, aunque se la escribió dos veces. <b>Por qué importa.</b> Sin el <code>XACK</code> al final, la mitad de los seguidores se quedaría sin el tweet y nadie lo sabría. El script ya deja el worker levantado.</p>
+</aside>
+<h3 id="comprueba-reloj">Falla: el reloj retrocede</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 150" role="img" aria-labelledby="a24f13t a24f13d">
+<title id="a24f13t">El reloj que retrocede</title>
+<desc id="a24f13d">Si el reloj queda detrás del último milisegundo usado, el generador rechaza emitir hasta que lo alcance.</desc>
+<defs><marker id="a24f13a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<path class="dg-edge" d="M30 70 H730" marker-end="url(#a24f13a)"/><circle cx="430" cy="70" r="6" class="dg-arrow"/><circle cx="170" cy="70" r="6" class="dg-arrow"/><text class="dg-label" x="430" y="46" text-anchor="middle">lastMs</text><text class="dg-label" x="170" y="46" text-anchor="middle">reloj, 60 s atrás</text><rect class="dg-bad" x="150" y="90" width="300" height="40" rx="8"/><text class="dg-small" x="300" y="115" text-anchor="middle">aquí ya se emitieron ids: 503</text><rect class="dg-ok" x="460" y="90" width="260" height="40" rx="8"/><text class="dg-small" x="590" y="115" text-anchor="middle">aquí se vuelve a emitir</text>
+</svg>
+</div>
+<figcaption><b>Figura A24.14.</b> Es mejor no publicar durante un rato que repetir un id.</figcaption>
+</figure>
+<pre data-lang="bash" data-file="scripts/reloj-atras.sh"><code>#!/usr/bin/env bash
+# Falla 2: el reloj del generador retrocede un minuto.
+. "$(dirname "$0")/lib.sh"
+api POST /api/tweets 2 '{"body":"antes"}'
+curl -sS -X POST "$API/lab/clock?offsetMs=-60000"; echo
+api POST /api/tweets 2 '{"body":"con el reloj atrasado"}'
+curl -sS -X POST "$API/lab/clock?offsetMs=0"; echo
+api POST /api/tweets 2 '{"body":"después"}'
+sql "SELECT id, body FROM tweets ORDER BY id DESC LIMIT 3"</code></pre>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 2: un minuto hacia atrás</p>
+<p><b>Provócala.</b> <code>bash scripts/reloj-atras.sh</code>. No toca el reloj de tu máquina: resta milisegundos dentro del generador.</p><p><b>Qué tiene que pasar.</b> El primer <code>POST</code> da 201, el segundo 503 con los milisegundos de atraso, y el tercero 201 con un id mayor que el primero. El tweet del medio no existe en la tabla. <b>Por qué importa.</b> Un id repetido pisa otro tweet o rompe la clave primaria; un 503 se reintenta. El script devuelve el reloj a cero.</p>
+</aside>
+<h3 id="comprueba-contador">Falla: se pierde el contador</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 205" role="img" aria-labelledby="a24f14t a24f14d">
+<title id="a24f14t">El contador perdido</title>
+<desc id="a24f14d">Las 20 filas de likes existen, las sumas pendientes se borran y el número queda en 0 hasta que la conciliación recuenta.</desc>
+<defs><marker id="a24f14a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-db)" x="20" y="30" width="160" height="60" rx="8"/><text class="dg-label" x="100.0" y="56.0" text-anchor="middle">likes</text><text class="dg-tiny" x="100.0" y="74.0" text-anchor="middle">20 filas</text><rect class="dg-layer" style="--c: var(--l-cache)" x="240" y="30" width="160" height="60" rx="8"/><text class="dg-label" x="320.0" y="56.0" text-anchor="middle">likes:pending</text><text class="dg-tiny" x="320.0" y="74.0" text-anchor="middle">DEL: se perdió</text><rect class="dg-layer" style="--c: var(--l-client)" x="460" y="30" width="130" height="60" rx="8"/><text class="dg-label" x="525.0" y="56.0" text-anchor="middle">se muestra</text><text class="dg-tiny" x="525.0" y="74.0" text-anchor="middle">0</text><rect class="dg-layer" style="--c: var(--l-service)" x="240" y="130" width="160" height="60" rx="8"/><text class="dg-label" x="320.0" y="156.0" text-anchor="middle">conciliación</text><text class="dg-tiny" x="320.0" y="174.0" text-anchor="middle">count(*)</text><rect class="dg-layer" style="--c: var(--l-client)" x="460" y="130" width="130" height="60" rx="8"/><text class="dg-label" x="525.0" y="156.0" text-anchor="middle">se muestra</text><text class="dg-tiny" x="525.0" y="174.0" text-anchor="middle">20</text><path class="dg-edge" d="M182 60 H236" marker-end="url(#a24f14a)"/><path class="dg-edge" d="M402 60 H456" marker-end="url(#a24f14a)"/><path class="dg-edge" d="M100 92 V160 H236" marker-end="url(#a24f14a)"/><path class="dg-edge" d="M402 160 H456" marker-end="url(#a24f14a)"/>
+</svg>
+</div>
+<figcaption><b>Figura A24.15.</b> Se pierde el resumen, no los likes.</figcaption>
+</figure>
+<pre data-lang="bash" data-file="scripts/contador-perdido.sh"><code>#!/usr/bin/env bash
+# Falla 3: Redis pierde las sumas que todavía no se volcaron.
+. "$(dirname "$0")/lib.sh"
+ID=$(publicar 2 "veinte likes")
+docker compose stop worker
+for u in $(seq 3 22); do api PUT "/api/tweets/$ID/like" "$u" &gt; /dev/null; done
+echo "pendiente en Redis: $(rcli HGET likes:pending "$ID")"
+rcli DEL likes:pending
+docker compose start worker
+sleep 3
+echo "se muestra:"; sql "SELECT coalesce((SELECT likes FROM tweet_counts WHERE tweet_id = $ID), 0)"
+echo "filas en likes:"; sql "SELECT count(*) FROM likes WHERE tweet_id = $ID"
+echo "Espero a la conciliación (cada 30 s)..."
+sleep 45
+echo "se muestra:"; sql "SELECT likes FROM tweet_counts WHERE tweet_id = $ID"</code></pre>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 3: sumas borradas antes del volcado</p>
+<p><b>Provócala.</b> <code>bash scripts/contador-perdido.sh</code>. Detiene el worker, da 20 likes y borra <code>likes:pending</code>.</p><p><b>Qué tiene que pasar.</b> Antes de borrar, Redis muestra 20. Al volver el worker se muestra 0 con 20 filas en <code>likes</code>. Después de la conciliación se muestra 20. <b>Por qué importa.</b> Los contadores se pueden perder porque se pueden recalcular; las filas de likes no. No hay nada que deshacer.</p>
+</aside>
+<h3 id="comprueba-timeline">Falla: la timeline vacía</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="a24f15t a24f15d">
+<title id="a24f15t">El timeline vacío</title>
+<desc id="a24f15d">Si la clave falta, la lectura no devuelve una lista vacía: reconstruye desde la base.</desc>
+<defs><marker id="a24f15a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-cache)" x="20" y="40" width="150" height="60" rx="8"/><text class="dg-label" x="95.0" y="66.0" text-anchor="middle">DEL tl:3</text><text class="dg-tiny" x="95.0" y="84.0" text-anchor="middle">Redis la olvida</text><rect class="dg-layer" style="--c: var(--l-service)" x="230" y="40" width="150" height="60" rx="8"/><text class="dg-label" x="305.0" y="66.0" text-anchor="middle">GET timeline</text><text class="dg-tiny" x="305.0" y="84.0" text-anchor="middle">¿existen las 2?</text><rect class="dg-layer" style="--c: var(--l-db)" x="440" y="40" width="150" height="60" rx="8"/><text class="dg-label" x="515.0" y="66.0" text-anchor="middle">reconstruir</text><text class="dg-tiny" x="515.0" y="84.0" text-anchor="middle">desde follows</text><rect class="dg-layer" style="--c: var(--l-client)" x="640" y="40" width="110" height="60" rx="8"/><text class="dg-label" x="695.0" y="66.0" text-anchor="middle">200</text><text class="dg-tiny" x="695.0" y="84.0" text-anchor="middle">completa</text><path class="dg-edge" d="M172 70 H226" marker-end="url(#a24f15a)"/><path class="dg-edge" d="M382 70 H436" marker-end="url(#a24f15a)"/><path class="dg-edge" d="M592 70 H636" marker-end="url(#a24f15a)"/>
+</svg>
+</div>
+<figcaption><b>Figura A24.16.</b> Vacía y perdida no son lo mismo: el centinela las distingue.</figcaption>
+</figure>
+<pre data-lang="bash" data-file="scripts/timeline-vacio.sh"><code>#!/usr/bin/env bash
+# Falla 4: Redis pierde una timeline.
+. "$(dirname "$0")/lib.sh"
+calentar 3
+publicar 2 "esto tiene que volver" &gt; /dev/null
+sleep 3
+echo "antes: $(rcli ZCARD tl:3) entradas"
+rcli DEL tl:3
+echo "borrada: $(rcli EXISTS tl:3)"
+api GET '/api/timeline?limit=3' 3
+echo "después: $(rcli ZCARD tl:3) entradas"
+docker compose logs api | grep "Reconstruí la timeline de 3 " | tail -n 1</code></pre>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 4: Redis olvida una timeline</p>
+<p><b>Provócala.</b> <code>bash scripts/timeline-vacio.sh</code>.</p><p><b>Qué tiene que pasar.</b> <code>EXISTS</code> da 0, el <code>GET</code> contesta 200 con tweets y la clave vuelve a tener las mismas entradas. El log de la api dice que reconstruyó la timeline 3. <b>Por qué importa.</b> Devolver una lista vacía con 200 se ve como «nadie publicó nada», y no dispara ninguna alarma. No hay nada que deshacer.</p>
+</aside>
+<h2 id="hilos">La versión con hilos</h2>
+<p>Dos lugares ganan con concurrencia explícita: el generador, donde muchas requests piden ids a la vez, y el fan-out, que espera a Redis página por página. La versión de arriba queda igual; estas clases se activan con una variable. La teoría (race conditions, deadlock, <code>Atomic*</code>, semáforos) está en la guía AH «Hilos en Java».</p>
+<h3 id="hilos-ids">Snowflake sin locks</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 185" role="img" aria-labelledby="a24f17t a24f17d">
+<title id="a24f17t">compareAndSet en el generador</title>
+<desc id="a24f17d">Dos hilos leen el mismo estado; solo uno logra cambiarlo y el otro vuelve a leer.</desc>
+<defs><marker id="a24f17a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="20" width="140" height="56" rx="8"/><text class="dg-label" x="90.0" y="44.0" text-anchor="middle">Hilo A</text><text class="dg-tiny" x="90.0" y="62.0" text-anchor="middle">lee (ms, 4)</text><rect class="dg-layer" style="--c: var(--l-service)" x="20" y="110" width="140" height="56" rx="8"/><text class="dg-label" x="90.0" y="134.0" text-anchor="middle">Hilo B</text><text class="dg-tiny" x="90.0" y="152.0" text-anchor="middle">lee (ms, 4)</text><rect class="dg-layer" style="--c: var(--l-cache)" x="300" y="62" width="170" height="60" rx="8"/><text class="dg-label" x="385.0" y="88.0" text-anchor="middle">AtomicLong</text><text class="dg-tiny" x="385.0" y="106.0" text-anchor="middle">ms &lt;&lt; 12 | seq</text><rect class="dg-layer" style="--c: var(--l-service)" x="580" y="20" width="170" height="56" rx="8"/><text class="dg-label" x="665.0" y="44.0" text-anchor="middle">A gana</text><text class="dg-tiny" x="665.0" y="62.0" text-anchor="middle">CAS 4 -&gt; 5</text><rect class="dg-layer" style="--c: var(--l-service)" x="580" y="110" width="170" height="56" rx="8"/><text class="dg-label" x="665.0" y="134.0" text-anchor="middle">B reintenta</text><text class="dg-tiny" x="665.0" y="152.0" text-anchor="middle">ya no es 4</text><path class="dg-edge" d="M162 48 L296 80" marker-end="url(#a24f17a)"/><path class="dg-edge" d="M162 138 L296 104" marker-end="url(#a24f17a)"/><path class="dg-edge" d="M472 80 L576 48" marker-end="url(#a24f17a)"/><path class="dg-edge" d="M472 104 L576 138" marker-end="url(#a24f17a)"/>
+</svg>
+</div>
+<figcaption><b>Figura A24.17.</b> Milisegundo y secuencia en un solo long: se cambian juntos o no se cambian.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/ids/AtomicSnowflake.java"><code>package lab.twitter.ids;
+
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
+
+/**
+ * Snowflake sin locks. El último milisegundo y la secuencia viajan juntos en un solo long,
+ * y compareAndSet los cambia a la vez: si otro hilo se adelantó, se vuelve a intentar.
+ */
+public class AtomicSnowflake implements IdGenerator {
+
+    private final long workerId;
+    private final LongSupplier clock;
+    private final long maxBackwardsMs;
+    private final AtomicLong state;
+
+    public AtomicSnowflake(long workerId, LongSupplier clock, long maxBackwardsMs, long notBefore) {
+        this.workerId = workerId;
+        this.clock = clock;
+        this.maxBackwardsMs = maxBackwardsMs;
+        this.state = new AtomicLong((notBefore &lt;&lt; Snowflake.SEQUENCE_BITS) | Snowflake.MAX_SEQUENCE);
+    }
+
+    @Override
+    public long next() {
+        while (true) {
+            long previous = state.get();
+            long lastMs = previous &gt;&gt;&gt; Snowflake.SEQUENCE_BITS;
+            long now = clock.getAsLong();
+            if (now &lt; lastMs) {
+                if (lastMs - now &gt; maxBackwardsMs) {
+                    throw new ClockBackwardsException(lastMs - now);
+                }
+                Thread.onSpinWait();
+                continue;
+            }
+            long sequence = 0;
+            if (now == lastMs) {
+                sequence = (previous &amp; Snowflake.MAX_SEQUENCE) + 1;
+                if (sequence &gt; Snowflake.MAX_SEQUENCE) {
+                    // Milisegundo lleno: esperar al siguiente.
+                    Thread.onSpinWait();
+                    continue;
+                }
+            }
+            if (state.compareAndSet(previous, (now &lt;&lt; Snowflake.SEQUENCE_BITS) | sequence)) {
+                return Snowflake.compose(now, workerId, sequence);
+            }
+        }
+    }
+
+    @Override
+    public long lastMs() {
+        return state.get() &gt;&gt;&gt; Snowflake.SEQUENCE_BITS;
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/ids/LockFreeFactory.java"><code>package lab.twitter.ids;
+
+import java.util.function.LongSupplier;
+
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
+
+@Component
+@ConditionalOnProperty(name = "app.snowflake.lock-free", havingValue = "true")
+public class LockFreeFactory implements IdGeneratorFactory {
+
+    @Override
+    public IdGenerator create(long workerId, LongSupplier clock, long maxBackwardsMs, long notBefore) {
+        return new AtomicSnowflake(workerId, clock, maxBackwardsMs, notBefore);
+    }
+}</code></pre>
+<h3 id="hilos-fanout">Páginas en paralelo</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 270" role="img" aria-labelledby="a24f18t a24f18d">
+<title id="a24f18t">Páginas en serie y en paralelo</title>
+<desc id="a24f18d">En la versión tradicional cada página espera a la anterior; en la de hilos las escrituras se solapan.</desc>
+<defs><marker id="a24f18a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-group" x="20" y="30" text-anchor="start">Tradicional</text><text class="dg-group" x="20" y="120" text-anchor="start">Con hilos</text><rect class="dg-layer" style="--c: var(--l-service)" x="150" y="14" width="140" height="28" rx="8"/><text class="dg-small" x="220" y="33" text-anchor="middle">página 1</text><rect class="dg-layer" style="--c: var(--l-service)" x="300" y="14" width="140" height="28" rx="8"/><text class="dg-small" x="370" y="33" text-anchor="middle">página 2</text><rect class="dg-layer" style="--c: var(--l-service)" x="450" y="14" width="140" height="28" rx="8"/><text class="dg-small" x="520" y="33" text-anchor="middle">página 3</text><rect class="dg-layer" style="--c: var(--l-service)" x="600" y="14" width="140" height="28" rx="8"/><text class="dg-small" x="670" y="33" text-anchor="middle">página 4</text><rect class="dg-layer" style="--c: var(--l-cache)" x="150" y="80" width="140" height="28" rx="8"/><text class="dg-small" x="220" y="99" text-anchor="middle">página 1</text><rect class="dg-layer" style="--c: var(--l-cache)" x="180" y="116" width="140" height="28" rx="8"/><text class="dg-small" x="250" y="135" text-anchor="middle">página 2</text><rect class="dg-layer" style="--c: var(--l-cache)" x="210" y="152" width="140" height="28" rx="8"/><text class="dg-small" x="280" y="171" text-anchor="middle">página 3</text><rect class="dg-layer" style="--c: var(--l-cache)" x="240" y="188" width="140" height="28" rx="8"/><text class="dg-small" x="310" y="207" text-anchor="middle">página 4</text><path class="dg-edge" d="M150 238 H740" marker-end="url(#a24f18a)"/><text class="dg-tiny" x="445" y="256" text-anchor="middle">tiempo (esquema, sin escala)</text><text class="dg-small" x="480" y="150" text-anchor="start">XACK solo cuando</text><text class="dg-small" x="480" y="168" text-anchor="start">terminaron todas</text>
+</svg>
+</div>
+<figcaption><b>Figura A24.18.</b> Las lecturas de seguidores siguen en orden; lo que se solapa son las escrituras.</figcaption>
+</figure>
+<p>Un hilo virtual por página y un <code>Semaphore</code> como límite. El orden en que terminan no importa, porque cada escritura es idempotente.</p>
+<pre data-lang="java" data-file="src/main/java/lab/twitter/fanout/ParallelFanout.java"><code>package lab.twitter.fanout;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
+import org.springframework.stereotype.Component;
+
+import lab.twitter.AppProps;
+import lab.twitter.CrashPoints;
+import lab.twitter.timeline.Timelines;
+
+/**
+ * Las páginas se leen en orden, porque cada una empieza donde terminó la anterior, y se escriben en Redis
+ * a la vez. El semáforo limita cuántas hay en vuelo, así que la lista de seguidores no se junta en memoria.
+ */
+@Component
+@ConditionalOnExpression("${app.fanout.parallelism:1} &gt; 1")
+public class ParallelFanout implements Fanout {
+
+    private static final Logger log = LoggerFactory.getLogger(ParallelFanout.class);
+
+    private final FollowerPages followers;
+    private final Timelines timelines;
+    private final int parallelism;
+
+    public ParallelFanout(FollowerPages followers, Timelines timelines, AppProps props) {
+        this.followers = followers;
+        this.timelines = timelines;
+        this.parallelism = props.fanout().parallelism();
+    }
+
+    @Override
+    public void fanOut(long tweetId, long authorId) {
+        if (followers.deleted(tweetId)) {
+            return;
+        }
+        Semaphore inFlight = new Semaphore(parallelism);
+        List&lt;CompletableFuture&lt;Void&gt;&gt; pages = new ArrayList&lt;&gt;();
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            long last = 0;
+            for (int page = 1;; page++) {
+                List&lt;Long&gt; ids = followers.after(authorId, last);
+                if (ids.isEmpty()) {
+                    break;
+                }
+                CrashPoints.haltIfAsked("fanout-pagina-" + page);
+                inFlight.acquireUninterruptibly();
+                pages.add(CompletableFuture.runAsync(() -&gt; {
+                    try {
+                        timelines.push(ids, List.of(tweetId));
+                    } finally {
+                        inFlight.release();
+                    }
+                }, executor));
+                last = ids.getLast();
+            }
+            // join lanza si alguna página falló: entonces no hay XACK y el tweet entero se repite.
+            CompletableFuture.allOf(pages.toArray(CompletableFuture[]::new))
+                    .orTimeout(30, TimeUnit.SECONDS)
+                    .join();
+        }
+        log.info("Tweet {} repartido en {} páginas", tweetId, pages.size());
+    }
+}</code></pre>
+<h3 id="hilos-fallas">Las fallas de concurrencia</h3>
+<p>Ids repetidos, un contador de seguidores que pierde sumas, y un lote de likes que dos volcados toman a la vez. El último lo frena la base: los dos insertan el mismo id de lote, y el segundo espera al primero y descubre que ya está aplicado.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 185" role="img" aria-labelledby="a24f19t a24f19d">
+<title id="a24f19t">Dos volcados con el mismo lote</title>
+<desc id="a24f19d">Los dos volcados insertan el mismo id de lote. La clave primaria deja pasar a uno; el otro espera su commit y no inserta nada.</desc>
+<defs><marker id="a24f19a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="20" width="160" height="56" rx="8"/><text class="dg-label" x="100.0" y="44.0" text-anchor="middle">Volcado 1</text><text class="dg-tiny" x="100.0" y="62.0" text-anchor="middle">lote 7f3a</text><rect class="dg-layer" style="--c: var(--l-service)" x="20" y="110" width="160" height="56" rx="8"/><text class="dg-label" x="100.0" y="134.0" text-anchor="middle">Volcado 2</text><text class="dg-tiny" x="100.0" y="152.0" text-anchor="middle">lote 7f3a</text><rect class="dg-layer" style="--c: var(--l-db)" x="300" y="65" width="170" height="60" rx="8"/><text class="dg-label" x="385.0" y="91.0" text-anchor="middle">counter_batches</text><text class="dg-tiny" x="385.0" y="109.0" text-anchor="middle">PK batch_id</text><rect class="dg-layer" style="--c: var(--l-service)" x="580" y="20" width="170" height="56" rx="8"/><text class="dg-label" x="665.0" y="44.0" text-anchor="middle">1 inserta</text><text class="dg-tiny" x="665.0" y="62.0" text-anchor="middle">suma y commit</text><rect class="dg-layer" style="--c: var(--l-service)" x="580" y="110" width="170" height="56" rx="8"/><text class="dg-label" x="665.0" y="134.0" text-anchor="middle">2 espera</text><text class="dg-tiny" x="665.0" y="152.0" text-anchor="middle">0 filas: no suma</text><path class="dg-edge" d="M182 48 L296 80" marker-end="url(#a24f19a)"/><path class="dg-edge" d="M182 138 L296 110" marker-end="url(#a24f19a)"/><path class="dg-edge" d="M472 80 L576 48" marker-end="url(#a24f19a)"/><path class="dg-edge" d="M472 110 L576 138" marker-end="url(#a24f19a)"/>
+</svg>
+</div>
+<figcaption><b>Figura A24.19.</b> La clave primaria del lote es el árbitro.</figcaption>
+</figure>
+<p>Todos los hilos esperan en un <code>CountDownLatch</code>; el plazo de 20&#8239;s de <code>Future.get</code> convierte un bloqueo en un fallo.</p>
+<pre data-lang="java" data-file="src/test/java/lab/twitter/ConcurrencyTest.java"><code>package lab.twitter;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.IntConsumer;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+
+import lab.twitter.counters.CounterFlusher;
+import lab.twitter.counters.Likes;
+import lab.twitter.fanout.FollowerPages;
+import lab.twitter.fanout.ParallelFanout;
+import lab.twitter.ids.AtomicSnowflake;
+import lab.twitter.ids.IdGenerator;
+import lab.twitter.ids.Snowflake;
+import lab.twitter.timeline.Timelines;
+
+/** N hilos esperan la misma largada y actúan a la vez. El plazo de get convierte un deadlock en un fallo. */
+class ConcurrencyTest extends IntegrationTest {
+
+    @Autowired
+    private Likes likes;
+    @Autowired
+    private CounterFlusher flusher;
+    @Autowired
+    private FollowerPages pages;
+    @Autowired
+    private Timelines store;
+    @Autowired
+    private AppProps props;
+
+    private static void together(int threads, IntConsumer action) throws Exception {
+        CountDownLatch start = new CountDownLatch(1);
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            List&lt;Future&lt;?&gt;&gt; running = new ArrayList&lt;&gt;();
+            for (int i = 0; i &lt; threads; i++) {
+                int n = i;
+                running.add(executor.submit(() -&gt; {
+                    start.await();
+                    action.accept(n);
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (Future&lt;?&gt; future : running) {
+                future.get(20, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    void conMonitorNoSeRepiteNingunId() throws Exception {
+        assertNoDuplicates(new Snowflake(1, System::currentTimeMillis, 5, 0));
+    }
+
+    @Test
+    void sinLocksNoSeRepiteNingunId() throws Exception {
+        assertNoDuplicates(new AtomicSnowflake(1, System::currentTimeMillis, 5, 0));
+    }
+
+    private static void assertNoDuplicates(IdGenerator ids) throws Exception {
+        Set&lt;Long&gt; seen = ConcurrentHashMap.newKeySet();
+        together(16, n -&gt; {
+            for (int i = 0; i &lt; 5_000; i++) {
+                seen.add(ids.next());
+            }
+        });
+        assertThat(seen).hasSize(16 * 5_000);
+    }
+
+    @Test
+    void veinteSeguidoresALaVezDejanElContadorExacto() throws Exception {
+        long ana = user("ana");
+        List&lt;Long&gt; fans = new ArrayList&lt;&gt;();
+        for (int i = 0; i &lt; 20; i++) {
+            fans.add(user("fan" + i));
+        }
+
+        // Cada fan sigue dos veces: la repetida no suma.
+        together(40, n -&gt; follows.follow(fans.get(n % 20), ana));
+
+        assertThat(jdbc.sql("SELECT followers_count FROM users WHERE id = ?").param(ana)
+                .query(Integer.class).single()).isEqualTo(20);
+    }
+
+    @Test
+    void dosVolcadosALaVezNoSumanDosVeces() throws Exception {
+        long ana = user("ana");
+        long first = Long.parseLong(tweets.publish(ana, "uno").id());
+        long second = Long.parseLong(tweets.publish(ana, "dos").id());
+        for (int i = 0; i &lt; 10; i++) {
+            long fan = user("fan" + i);
+            likes.like(fan, first);
+            likes.like(fan, second);
+        }
+
+        together(8, n -&gt; flusher.flushOnce());
+
+        assertThat(tweets.get(first).likes()).isEqualTo(10);
+        assertThat(tweets.get(second).likes()).isEqualTo(10);
+    }
+
+    @Test
+    void elFanOutEnParaleloEscribeLasMismasTimelines() {
+        long ana = user("ana");
+        List&lt;Long&gt; fans = new ArrayList&lt;&gt;();
+        for (int i = 0; i &lt; 4; i++) {
+            long fan = user("fan" + i);
+            follows.follow(fan, ana);
+            bodies(fan);
+            fans.add(fan);
+        }
+        long tweet = Long.parseLong(tweets.publish(ana, "hola").id());
+        AppProps.Fanout f = props.fanout();
+        AppProps parallel = new AppProps(props.background(), props.lab(), props.celebrityThreshold(),
+                props.snowflake(), props.timeline(),
+                new AppProps.Fanout(f.stream(), f.group(), f.pageSize(), 4, f.block(), f.claimIdle()),
+                props.counters());
+
+        new ParallelFanout(pages, store, parallel).fanOut(tweet, ana);
+
+        for (long fan : fans) {
+            assertThat(bodies(fan)).containsExactly("hola");
+        }
+    }
+}</code></pre>
+<p>Para correr el laboratorio con las dos variantes:</p>
+<pre data-lang="bash"><code>SNOWFLAKE_LOCK_FREE=true FANOUT_PARALLELISM=4 docker compose up -d api worker</code></pre>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th></th><th>Tradicional</th><th>Con hilos</th></tr></thead>
+<tbody>
+<tr><td>Generador</td><td>Un monitor: un hilo por vez.</td><td>CAS y reintento: nadie espera un lock.</td></tr>
+<tr><td>Fan-out de <i>n</i> páginas</td><td><i>n</i> idas a Redis, una tras otra.</td><td>Hasta 4 a la vez.</td></tr>
+<tr><td>Si una escritura falla</td><td>Se corta ahí.</td><td>Las demás terminan; no hay <code>XACK</code> y se repite todo.</td></tr>
+<tr><td>Qué cuesta</td><td>Latencia del fan-out.</td><td>Más conexiones ocupadas y más difícil de leer.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Con 40 seguidores no vas a notar diferencia. La cuenta a mano, contando solo Redis y con un supuesto de 1&#8239;ms por ida: 1&#8239;000&#8239;000 de seguidores en páginas de 25 son 40&#8239;000 idas, unos 40&#8239;s en serie y unos 10&#8239;s con 4 a la vez. Por eso a esa escala las páginas se reparten además entre muchos workers.</p>
+<h2 id="repositorio">Tu repositorio</h2>
+<div class="pj-repo" data-repo="a24">
+<p class="pj-repo-head">Sube el proyecto a un repositorio propio, por ejemplo <code>a24-twitter</code>, y pega aquí el enlace.</p>
+<ul class="pj-checks">
+<li data-check="verify">Las veinte pruebas pasan con <code>./mvnw verify</code>.</li>
+<li data-check="hibrido">Viste el tweet de la famosa en la timeline de la cuenta 3 sin que estuviera en <code>tl:3</code>.</li>
+<li data-check="worker">Mataste al worker entre dos páginas y al volver no faltó ni sobró ninguna entrada.</li>
+<li data-check="reloj">Atrasaste el reloj y la publicación dio 503 en lugar de un id repetido.</li>
+<li data-check="contador">Perdiste las sumas pendientes y la conciliación devolvió los 20 likes.</li>
+<li data-check="timeline">Borraste una timeline y la siguiente lectura la reconstruyó.</li>
+<li data-check="hilos">Corriste el laboratorio con el generador sin locks y el fan-out en paralelo.</li>
+</ul>
+</div>
+<h2 id="conectar">Cómo conectar</h2>
+<ul class="pj-connect">
+<li>
+<p class="pj-connect-title">Con A00, el laboratorio</p>
+<p>La misma división: la aplicación entra por PgBouncer en modo transaction y las migraciones van directo a PostgreSQL.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con A03, caché que aguanta un pico</p>
+<p>Un tweet viral es una clave caliente también al leer. El cache-aside y el single-flight de A03 sirven para su texto.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con A04, primario y réplicas</p>
+<p>La hidratación puede leer de una réplica, salvo justo después de publicar: es read-your-writes.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con A06, repartir los datos</p>
+<p>Los tweets se parten por autor o por id (<a href="../modules/m30-twitter.html#particion-tweets">M30</a>); la consulta de las famosas pasa a ser una por shard.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con A09, colas y pub/sub</p>
+<p>Es la misma pareja de outbox y grupo de consumo. A09 suma la DLQ, que aquí falta: una entrada que siempre falla se reintenta para siempre.</p>
+</li>
+</ul>
+
+    </article>
+
+    <nav class="pager content" data-project-pager aria-label="Proyecto anterior y siguiente"></nav>
+  </main>
+
+  <aside class="toc" data-toc-host aria-label="En esta página"></aside>
+</div>
+
+<script src="../assets/js/core/sd.js"></script>
+<script src="../assets/js/data/course.data.js"></script>
+<script src="../assets/js/data/glossary.data.js"></script>
+<script src="../assets/js/data/projects.data.js"></script>
+<script src="../assets/js/data/projects/a24.data.js"></script>
+<script src="../assets/js/core/progress.js"></script>
+<script src="../assets/js/core/nav.js"></script>
+<script src="../assets/js/core/glossary.js"></script>
+<script src="../assets/js/core/quiz.js"></script>
+<script src="../assets/js/core/exercise.js"></script>
+<script src="../assets/js/pages/project-state.js"></script>
+<script src="../assets/js/pages/project-guide.js"></script>
+</body>
+</html>

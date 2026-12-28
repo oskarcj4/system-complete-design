@@ -281,13 +281,13 @@ def paralelo():
 
 def volcado():
     f = 'a24f19'
-    b = [node(20, 20, 160, 56, 'Volcado 1', ['tweets 5, 9'], 'service'),
-         node(20, 110, 160, 56, 'Volcado 2', ['tweets 5, 9'], 'service'),
-         node(320, 20, 130, 56, 'fila 5', ['primero'], 'db'),
-         node(320, 110, 130, 56, 'fila 9', ['segundo'], 'db'),
-         arrow(f, 'M182 48 H316'), arrow(f, 'M182 138 L316 56'), arrow(f, 'M385 78 V106'),
-         text(490, 80, 'Los dos piden la 5 y después la 9:', 'dg-small'),
-         text(490, 100, 'uno espera, ninguno se abraza.', 'dg-small')]
-    return fig(f, 185, 'El mismo orden de bloqueo',
-               'Dos volcados actualizan las filas en orden de id, así que no se produce la espera circular.',
-               b, 'Rompe la espera circular de Coffman.', 19)
+    b = [node(20, 20, 160, 56, 'Volcado 1', ['lote 7f3a'], 'service'),
+         node(20, 110, 160, 56, 'Volcado 2', ['lote 7f3a'], 'service'),
+         node(300, 65, 170, 60, 'counter_batches', ['PK batch_id'], 'db'),
+         node(580, 20, 170, 56, '1 inserta', ['suma y commit'], 'service', 'dg-ok'),
+         node(580, 110, 170, 56, '2 espera', ['0 filas: no suma'], 'service', 'dg-warnbox'),
+         arrow(f, 'M182 48 L296 80'), arrow(f, 'M182 138 L296 110'), arrow(f, 'M472 80 L576 48'),
+         arrow(f, 'M472 110 L576 138')]
+    return fig(f, 185, 'Dos volcados con el mismo lote',
+               'Los dos volcados insertan el mismo id de lote. La clave primaria deja pasar a uno; el otro espera su commit y no inserta nada.',
+               b, 'La clave primaria del lote es el árbitro.', 19)
