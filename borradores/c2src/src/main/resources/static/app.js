@@ -50,6 +50,7 @@ async function order() {
 
 async function track(orderId, attempt) {
   let shown = 0;
+  let replica = '';
   try {
     const { ticket } = await api(`/orders/${orderId}/ws-ticket`, 'POST');
     const ws = new WebSocket(`${location.origin.replace('http', 'ws')}/ws?ticket=${ticket}`);
@@ -61,7 +62,8 @@ async function track(orderId, attempt) {
       } else if (m.version >= shown) {
         // Un aviso más viejo que lo que ya se ve se descarta.
         shown = m.version;
-        $('status').textContent = `Pedido ${orderId}: ${m.status}` + (m.instance ? ` (por ${m.instance})` : '');
+        replica = m.instance || replica;
+        $('status').textContent = `Pedido ${orderId}: ${m.status} (por ${replica})`;
       }
     };
     ws.onclose = () => retry(orderId, attempt);

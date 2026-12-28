@@ -123,7 +123,7 @@ class ConcurrencyTest extends IntegrationTest {
         assertThat(count("SELECT count(*) FROM outbox WHERE type = 'order.paid'")).isEqualTo(1);
     }
 
-    /** Por qué el repartidor de turnos toma un solo repartidor por transacción. */
+    /** Por qué el reparto toma un solo repartidor por transacción, y todos los prueban en el mismo orden. */
     @Test
     void takingTwoCouriersInOppositeOrderDeadlocks() throws Exception {
         CyclicBarrier eachHoldsOne = new CyclicBarrier(2);
