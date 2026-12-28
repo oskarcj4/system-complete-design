@@ -54,7 +54,13 @@ public class Tormenta {
 
             @Override
             public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {
-                // Ante el aviso de apagado, este cliente espera a que el servidor cierre: interesa la caída.
+                // El aviso de apagado: con jitter, se va cuando el servidor le dijo; sin jitter, de inmediato.
+                String text = data.toString();
+                if (text.contains("\"reconnect\"")) {
+                    long afterMs = Long.parseLong(text.replaceAll(".*\"afterMs\":(\\d+).*", "$1"));
+                    CompletableFuture.delayedExecutor(jitter ? afterMs : 0, TimeUnit.MILLISECONDS)
+                            .execute(() -> ws.sendClose(WebSocket.NORMAL_CLOSURE, "drain"));
+                }
                 return null;
             }
 

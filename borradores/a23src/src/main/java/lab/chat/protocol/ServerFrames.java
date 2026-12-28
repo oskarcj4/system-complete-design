@@ -4,7 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
-/** Lo que manda el servidor. El campo type va primero en el JSON y el cliente decide por él. */
+/** Lo que manda el servidor. El cliente decide por el campo type. */
 public final class ServerFrames {
 
     private ServerFrames() {

@@ -162,9 +162,12 @@ public class Cliente {
                     }
                 }
                 case "reconnect" -> {
-                    planned = Long.parseLong(field(json, "afterMs"));
-                    System.out.println("· el pod se apaga");
-                    CompletableFuture.runAsync(() -> socket.sendClose(WebSocket.NORMAL_CLOSURE, "drain"));
+                    // Sigue conectado hasta que le toca: así cada cliente se va en un momento distinto.
+                    long afterMs = Long.parseLong(field(json, "afterMs"));
+                    System.out.println("· el pod se apaga; me cambio en " + afterMs + " ms");
+                    planned = 0;
+                    CompletableFuture.delayedExecutor(afterMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                            .execute(() -> socket.sendClose(WebSocket.NORMAL_CLOSURE, "drain"));
                 }
                 default -> System.out.println(json);
             }
