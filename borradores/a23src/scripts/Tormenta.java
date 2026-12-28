@@ -1,7 +1,7 @@
 // Abre N conexiones y, cuando se caen, las vuelve a abrir. Cada segundo imprime cuántas están abiertas,
 // cuántos intentos hubo y cuántos se rechazaron.
-//   java scripts/Tormenta.java 300               con jitter completo
-//   java scripts/Tormenta.java 300 --sin-jitter  todas reintentan en los mismos instantes
+//   java scripts/Tormenta.java 900               con jitter completo
+//   java scripts/Tormenta.java 900 --sin-jitter  todas reintentan en los mismos instantes
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;

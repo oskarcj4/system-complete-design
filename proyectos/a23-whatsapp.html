@@ -1,0 +1,3319 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A23. Mini WhatsApp</title>
+<meta name="description" content="Un chat con WebSocket en tres pods de k3s: registro de sesiones en Redis, buzón en PostgreSQL, enviado, entregado y leído, presencia con TTL y reconexión con jitter, con cuatro fallas provocadas.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/css/tokens.css">
+<link rel="stylesheet" href="../assets/css/layout.css">
+<link rel="stylesheet" href="../assets/css/components.css">
+<link rel="stylesheet" href="../assets/css/projects.css">
+</head>
+<body data-root="../" data-project="a23" class="page-guide">
+<a class="skip-link" href="#contenido">Saltar al contenido</a>
+
+<header class="topbar">
+  <button class="menu-btn" type="button" aria-expanded="false" aria-controls="ruta" aria-label="Abrir la lista de proyectos"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.8"/></svg>Ruta</button>
+  <button class="side-toggle" type="button" aria-controls="ruta" aria-pressed="false" aria-label="Ocultar la barra lateral" title="Ocultar o mostrar la barra lateral"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="1.5" y="2.5" width="15" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.5 2.5v13" stroke="currentColor" stroke-width="1.5"/></svg></button>
+  <a class="brand" href="../index.html">
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path class="bm-line" d="M5 20 L13 12 L21 6" fill="none" stroke-width="2.5" stroke-linecap="round"/><circle class="bm-a" cx="5" cy="20" r="3.5"/><circle class="bm-b" cx="13" cy="12" r="3.2" stroke-width="2.4"/><circle class="bm-c" cx="21" cy="6" r="3.2" stroke-width="2.4"/></svg>
+    <span class="brand-label">Diseño de sistemas reales</span>
+  </a>
+  <nav class="topnav" aria-label="Principal">
+    <a href="../index.html">Curso</a>
+    <a href="../proyectos.html" aria-current="page">Proyectos</a>
+    <a href="../glosario.html">Glosario</a>
+    <span class="top-progress" data-top-progress></span>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="ruta" aria-label="Proyectos">
+    <nav data-project-route></nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <article class="content">
+
+      <header class="title-block">
+        <h1>Mini WhatsApp</h1>
+        <p class="lead">Tres pods, y Ana está conectada a uno y Beto a otro. Vas a construir el camino completo de un mensaje entre los dos, y después a romperlo: matar un pod con sus conexiones, dejar mentiras en el registro, perder confirmaciones y hacer que cientos de clientes vuelvan a la vez. Lo que queda al final es un chat donde ningún mensaje confirmado se pierde, aunque casi todo lo demás pueda fallar.</p>
+        <dl class="tb-grid">
+          <div><dt>Proyecto</dt><dd>A23</dd></div>
+          <div><dt>Plan</dt><dd>Bloque 4</dd></div>
+          <div><dt>Tiempo estimado</dt><dd>7 a 9 h</dd></div>
+          <div><dt>Módulos</dt><dd>M29</dd></div>
+          <div><dt>Estado</dt><dd data-project-status="a23">Sin empezar</dd></div>
+        </dl>
+      </header>
+<section class="objectives" data-toc="skip" aria-labelledby="obj">
+<h2 class="plain" id="obj">Al terminar podrás</h2>
+<ul>
+<li>Repartir conexiones WebSocket entre varios pods y encontrar en cuál está cada persona con un registro de sesiones en Redis.</li>
+<li>Confirmar un mensaje solo después de guardarlo, y entregarlo en orden y al menos una vez, con un cliente que descarta repetidos.</li>
+<li>Distinguir enviado, entregado y leído, y saber qué se puede perder sin daño y qué no.</li>
+<li>Apagar un pod sin provocar una tormenta de reconexión, y medir qué hace el jitter cuando el apagado no es ordenado.</li>
+<li>Escribir en una misma conexión desde varios hilos sin corromperla, con un lock y con un hilo escritor por sesión.</li>
+</ul>
+</section>
+<h2 id="excusa">La excusa</h2>
+<p>Un grupo de amigos quiere chatear y ver los tildes: uno cuando el servidor tiene el mensaje, dos cuando llegó al teléfono del otro y una marca de leído. Con un solo servidor es una tarde de trabajo: un mapa de usuario a conexión y listo. Deja de serlo con el segundo servidor, porque el mapa de uno no sabe nada del otro, y con el primer reinicio, porque el mapa se borra y todos vuelven a la vez.</p>
+<p>Es la pieza central de <a href="../modules/m29-whatsapp.html#conexion">M29</a>, a escala de laboratorio: <a href="../modules/m29-whatsapp.html#registro">gateways y registro de sesiones</a>, el <a href="../modules/m29-whatsapp.html#mensaje">camino de un mensaje</a> y la <a href="../modules/m29-whatsapp.html#tormenta">tormenta de reconexión</a>. El cifrado de extremo a extremo, los grupos, los archivos y las notificaciones push quedan fuera.</p>
+<figure class="figure" data-arch>
+<div class="figure-frame">
+<svg viewBox="0 0 770 305" role="img" aria-labelledby="f1t f1d">
+<title id="f1t">Arquitectura del chat en tres pods</title>
+<desc id="f1d">Ana y Beto abren un WebSocket que Traefik reparte entre tres pods. Los pods anotan en Redis en qué pod está cada persona y se avisan por Pub/Sub. Los mensajes se guardan en PostgreSQL a través de PgBouncer.</desc>
+<defs><marker id="f1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<g data-part="cli"><rect class="dg-layer" x="20" y="40" width="120" height="56" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="80" y="64" text-anchor="middle">Ana</text><text class="dg-tiny dg-mono" x="80" y="80" text-anchor="middle">WebSocket</text></g><g data-part="cli"><rect class="dg-layer" x="20" y="190" width="120" height="56" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="80" y="214" text-anchor="middle">Beto</text><text class="dg-tiny dg-mono" x="80" y="230" text-anchor="middle">WebSocket</text></g><g data-part="gw"><rect class="dg-layer" x="185" y="115" width="110" height="56" rx="8" style="--c: var(--l-edge)"/><text class="dg-label" x="240" y="139" text-anchor="middle">Gateway</text><text class="dg-tiny dg-mono" x="240" y="155" text-anchor="middle">Traefik</text></g><g data-part="app"><rect class="dg-layer" x="350" y="20" width="170" height="56" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="435" y="44" text-anchor="middle">Pod chat-1</text><text class="dg-tiny dg-mono" x="435" y="60" text-anchor="middle">conexión de Ana</text></g><g data-part="app"><rect class="dg-layer" x="350" y="115" width="170" height="56" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="435" y="139" text-anchor="middle">Pod chat-2</text><text class="dg-tiny dg-mono" x="435" y="155" text-anchor="middle">conexión de Beto</text></g><g data-part="app"><rect class="dg-layer" x="350" y="210" width="170" height="56" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="435" y="234" text-anchor="middle">Pod chat-3</text><text class="dg-tiny dg-mono" x="435" y="250" text-anchor="middle">sin ellos</text></g><g data-part="redis"><rect class="dg-layer" x="600" y="40" width="150" height="62" rx="8" style="--c: var(--l-cache)"/><text class="dg-label" x="675" y="67" text-anchor="middle">Redis</text><text class="dg-tiny dg-mono" x="675" y="83" text-anchor="middle">registro, avisos</text></g><g data-part="db"><rect class="dg-layer" x="600" y="185" width="150" height="62" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="675" y="212" text-anchor="middle">PostgreSQL</text><text class="dg-tiny dg-mono" x="675" y="228" text-anchor="middle">buzón (PgBouncer)</text></g><path class="dg-edge" stroke-dasharray="6 4" d="M140 68 L183 128" marker-end="url(#f1a)"/><path class="dg-edge" stroke-dasharray="6 4" d="M140 218 L183 158" marker-end="url(#f1a)"/><path class="dg-edge" d="M295 130 L348 55" marker-end="url(#f1a)"/><path class="dg-edge" d="M295 143 H348" marker-end="url(#f1a)"/><path class="dg-edge" d="M295 156 L348 232" marker-end="url(#f1a)"/><path class="dg-edge" d="M520 48 H598 " marker-end="url(#f1a)"/><path class="dg-edge" d="M598 85 L522 135" marker-end="url(#f1a)"/><text class="dg-tiny" x="570" y="132" text-anchor="middle">aviso</text><path class="dg-edge" d="M520 62 L598 200" marker-end="url(#f1a)"/><path class="dg-edge" d="M520 160 L598 215" marker-end="url(#f1a)"/><text class="dg-small" x="20" y="292" text-anchor="start">Los pods no se hablan entre sí: se avisan por Redis y leen los mensajes de PostgreSQL.</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.1.</b> Lo que está en memoria de un pod (sus conexiones) se puede perder. Lo que no se puede perder está en PostgreSQL.</figcaption>
+</figure>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>#</th><th>De y a</th><th>Protocolo y formato</th><th>Ejemplo</th><th>Qué pasa si se pierde</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>Cliente y pod</td><td>WebSocket con JSON, por Traefik</td><td><code>{"type":"send","id":…,"to":"beto"}</code></td><td>El cliente reintenta con el mismo <code>id</code>.</td></tr>
+<tr><td>2</td><td>Pod y PostgreSQL</td><td>SQL por PgBouncer</td><td><code>INSERT INTO messages</code></td><td>No hay primer tilde.</td></tr>
+<tr><td>3</td><td>Pod y registro</td><td>Comandos de Redis</td><td><code>sess:beto = 7|chat-2</code></td><td>Se avisa a nadie; el mensaje espera.</td></tr>
+<tr><td>4</td><td>Pod y pod</td><td>Redis Pub/Sub, canal <code>pod:chat-2</code></td><td><code>{"kind":"wake","user":"beto"}</code></td><td>Lo entrega el reenvío o la próxima conexión.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="endpoints">Los endpoints</h2>
+<div class="endpoint">
+<div class="ep-head"><span class="ep-method" data-m="GET">GET</span><code class="ep-path">/ws?user={usuario}</code><span class="badge badge--ref">Diseño de referencia</span></div>
+<p class="ep-desc">El upgrade a WebSocket. El nombre va en la URL porque es un laboratorio: no es autenticación.</p>
+<div class="ep-body"><p class="ep-sec">Códigos de respuesta</p><ul class="ep-responses"><li><span class="st st--2xx">101</span><span>Conexión aceptada; llega <code>welcome</code> con el nombre del pod.</span></li><li><span class="st st--4xx">400</span><span>Falta <code>user</code> o no cumple <code>[a-z0-9_-]{1,32}</code>.</span></li><li><span class="st st--5xx">503</span><span>El pod ya aceptó su cupo de este segundo. Trae <code>Retry-After</code>.</span></li></ul></div>
+</div>
+<h3 id="frames">Los frames</h3>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Del cliente</th><th>Campos</th><th>El servidor responde</th></tr></thead>
+<tbody>
+<tr><td><code>send</code></td><td><code>id</code> (UUID del cliente), <code>to</code>, <code>text</code></td><td><code>sent</code> con <code>seq</code>, o <code>error</code> con <code>bad_send</code> o <code>not_saved</code></td></tr>
+<tr><td><code>delivered</code></td><td><code>seq</code>: confirma todo hasta ahí</td><td>Nada al que confirma; <code>receipt</code> a cada emisor</td></tr>
+<tr><td><code>read</code></td><td><code>from</code>, <code>seq</code></td><td><code>receipt</code> con <code>state: read</code> al emisor</td></tr>
+<tr><td><code>status</code></td><td><code>ids</code> de mensajes propios</td><td><code>receipt</code> por estado</td></tr>
+<tr><td><code>presence</code></td><td><code>user</code></td><td><code>presence</code> con <code>online</code> y <code>lastSeen</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>Además de las respuestas, el servidor manda <code>welcome</code>, <code>message</code> y <code>reconnect</code> (el pod se apaga). Para Kubernetes están <code>/actuator/health/liveness</code> y <code>/actuator/health/readiness</code>.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 444" role="img" aria-labelledby="f2t f2d">
+<title id="f2t">Los tres estados de un mensaje</title>
+<desc id="f2d">Ana envía. El pod de Ana guarda en PostgreSQL y responde sent. Avisa por Redis al pod de Beto, que lee el buzón y entrega. Beto confirma delivered y después read; cada confirmación vuelve a Ana como receipt.</desc>
+<defs><marker id="f2-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="f2-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="f2-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="f2-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">Ana</text>
+<path class="dg-frame" d="M70.0 40 V434"/>
+<rect class="dg-box" x="165.5" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="227.5" y="29" text-anchor="middle" style="font-size:13.5px">chat-1</text>
+<path class="dg-frame" d="M227.5 40 V434"/>
+<rect class="dg-box" x="323.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="385.0" y="29" text-anchor="middle" style="font-size:13.5px">PostgreSQL</text>
+<path class="dg-frame" d="M385.0 40 V434"/>
+<rect class="dg-box" x="480.5" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="542.5" y="29" text-anchor="middle" style="font-size:13.5px">chat-2</text>
+<path class="dg-frame" d="M542.5 40 V434"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">Beto</text>
+<path class="dg-frame" d="M700.0 40 V434"/>
+<path class="dg-edge" d="M73.0 72 L222.5 72" marker-end="url(#f2-a)"/>
+<rect x="129.55" y="55" width="38.4" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="148.75" y="66" text-anchor="middle">send</text>
+<path class="dg-edge" d="M230.5 106 L380.0 106" marker-end="url(#f2-a)"/>
+<rect x="277.15" y="89" width="58.199999999999996" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="306.25" y="100" text-anchor="middle">guardar</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M224.5 140 L75.0 140" marker-end="url(#f2-r)"/>
+<rect x="119.65" y="123" width="58.199999999999996" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="148.75" y="134" text-anchor="middle">sent: ✓</text>
+<path class="dg-edge" style="stroke:var(--l-queue);stroke-dasharray:6 4" d="M230.5 174 L537.5 174" marker-end="url(#f2-q)"/>
+<rect x="339.4" y="157" width="91.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="168" text-anchor="middle">wake (Redis)</text>
+<path class="dg-edge" d="M539.5 208 L390.0 208" marker-end="url(#f2-a)"/>
+<rect x="424.75" y="191" width="78.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="463.75" y="202" text-anchor="middle">pendientes</text>
+<path class="dg-edge" d="M545.5 242 L695.0 242" marker-end="url(#f2-a)"/>
+<rect x="592.15" y="225" width="58.199999999999996" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="621.25" y="236" text-anchor="middle">message</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M697.0 276 L547.5 276" marker-end="url(#f2-r)"/>
+<rect x="585.55" y="259" width="71.4" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="621.25" y="270" text-anchor="middle">delivered</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M539.5 310 L75.0 310" marker-end="url(#f2-r)"/>
+<rect x="263.95" y="293" width="84.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="306.25" y="304" text-anchor="middle">receipt: ✓✓</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M697.0 344 L547.5 344" marker-end="url(#f2-r)"/>
+<rect x="602.05" y="327" width="38.4" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="621.25" y="338" text-anchor="middle">read</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M539.5 378 L75.0 378" marker-end="url(#f2-r)"/>
+<rect x="254.05" y="361" width="104.39999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="306.25" y="372" text-anchor="middle">receipt: leído</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.2.</b> El primer tilde depende solo de la base. Los demás dependen de que Beto esté, y pueden tardar días. Los recibos viajan por Redis hasta el pod de Ana; la figura abrevia ese salto.</figcaption>
+</figure>
+<h2 id="dependencias">Dependencias</h2>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Dependencia</th><th>Para qué</th></tr></thead>
+<tbody>
+<tr><td><code>spring-boot-starter-webmvc</code>, <code>spring-boot-starter-websocket</code></td><td>El servidor embebido y el <code>WebSocketHandler</code> de Spring, sin STOMP.</td></tr>
+<tr><td><code>spring-boot-starter-actuator</code></td><td>Las sondas de liveness y readiness.</td></tr>
+<tr><td><code>spring-boot-starter-jdbc</code>, <code>spring-boot-starter-flyway</code>, <code>flyway-database-postgresql</code>, <code>postgresql</code></td><td><code>JdbcClient</code> con Hikari, transacciones y la migración al arrancar.</td></tr>
+<tr><td><code>spring-boot-starter-data-redis</code></td><td>El registro (scripts de Lua) y Pub/Sub entre pods.</td></tr>
+<tr><td><code>spring-boot-starter-webmvc-test</code>, <code>spring-boot-testcontainers</code>, <code>testcontainers-postgresql</code></td><td>JUnit, Mockito y un PostgreSQL y un Redis de verdad en las pruebas.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Versiones verificadas el 2026-12-28 en Maven Central, Docker Hub y el canal de k3s: Spring Boot 4.1.4 (el último parche de la línea 4.1) sobre Java 25, <code>postgres:18</code>, <code>redis:8.10</code>, <code>edoburu/pgbouncer:v1.26.2-p0</code>, <code>rancher/k3s:v1.36.8-k3s1</code> y <code>registry:3</code>. <span class="badge badge--doc">Documentado</span></p>
+<pre data-lang="xml" data-file="pom.xml"><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd"&gt;
+  &lt;modelVersion&gt;4.0.0&lt;/modelVersion&gt;
+
+  &lt;parent&gt;
+    &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+    &lt;artifactId&gt;spring-boot-starter-parent&lt;/artifactId&gt;
+    &lt;version&gt;4.1.4&lt;/version&gt;
+    &lt;relativePath/&gt;
+  &lt;/parent&gt;
+
+  &lt;groupId&gt;lab&lt;/groupId&gt;
+  &lt;artifactId&gt;chat&lt;/artifactId&gt;
+  &lt;version&gt;0.1.0&lt;/version&gt;
+
+  &lt;properties&gt;
+    &lt;java.version&gt;25&lt;/java.version&gt;
+  &lt;/properties&gt;
+
+  &lt;dependencies&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-webmvc&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-websocket&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-actuator&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-jdbc&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-flyway&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.flywaydb&lt;/groupId&gt;
+      &lt;artifactId&gt;flyway-database-postgresql&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.postgresql&lt;/groupId&gt;
+      &lt;artifactId&gt;postgresql&lt;/artifactId&gt;
+      &lt;scope&gt;runtime&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-data-redis&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-webmvc-test&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-testcontainers&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.testcontainers&lt;/groupId&gt;
+      &lt;artifactId&gt;testcontainers-postgresql&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+  &lt;/dependencies&gt;
+
+  &lt;build&gt;
+    &lt;plugins&gt;
+      &lt;plugin&gt;
+        &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+        &lt;artifactId&gt;spring-boot-maven-plugin&lt;/artifactId&gt;
+      &lt;/plugin&gt;
+    &lt;/plugins&gt;
+  &lt;/build&gt;
+&lt;/project&gt;</code></pre>
+<h2 id="infraestructura">La infraestructura</h2>
+<p>Necesitas JDK 25, Maven, Docker y, para el paso 9, <code>kubectl</code>. Crea la carpeta del proyecto con estos archivos. Primero se desarrolla con los datos en Docker Compose y la aplicación fuera; Kubernetes llega al final.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="f3t f3d">
+<title id="f3t">Las dos formas de correrlo</title>
+<desc id="f3d">Primero Compose con los datos y la aplicación en tu máquina; después todo dentro de k3s.</desc>
+<defs><marker id="f3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">Compose</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">PostgreSQL, PgBouncer,</text>
+<text class="dg-tiny" x="96.25" y="81" text-anchor="middle">Redis</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#f3a)"/>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">mvn spring-boot:run</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">dos procesos: 8080 y</text>
+<text class="dg-tiny" x="288.75" y="81" text-anchor="middle">8081</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#f3a)"/>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">mvn verify</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">Testcontainers</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#f3a)"/>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">k3s</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">tres pods y Traefik</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.3.</b> El código es el mismo en las cuatro. Cambian las variables de entorno.</figcaption>
+</figure>
+<pre data-lang="yaml" data-file="compose.yaml"><code># Lo que necesita la aplicación mientras la desarrollas en tu máquina. Kubernetes va aparte, en cluster/.
+name: a23-chat
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 2s
+      retries: 30
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.2-p0
+    environment:
+      DATABASE_URL: postgres://app:app@postgres:5432/app
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      DEFAULT_POOL_SIZE: 20
+      MAX_CLIENT_CONN: 500
+    ports:
+      - "127.0.0.1:6432:5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8.10
+    # Sin persistencia a propósito: el registro de sesiones se reconstruye solo con los heartbeats.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+volumes:
+  pgdata:</code></pre>
+<p>Redis no persiste nada a propósito: lo que guarda (en qué pod está cada uno) deja de ser cierto si todo se reinicia, y los heartbeats lo vuelven a escribir.</p>
+<pre data-lang="yaml" data-file="src/main/resources/application.yaml"><code>spring:
+  application:
+    name: chat
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:6432/app}
+    username: ${DB_USER:app}
+    password: ${DB_PASSWORD:app}
+    hikari:
+      maximum-pool-size: 10
+      connection-timeout: 3000
+  flyway:
+    # Directo a PostgreSQL: las migraciones no pasan por PgBouncer en modo transaction.
+    url: ${FLYWAY_URL:jdbc:postgresql://localhost:5433/app}
+    user: ${DB_USER:app}
+    password: ${DB_PASSWORD:app}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: 6379
+      timeout: 1s
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+
+server:
+  port: ${PORT:8080}
+
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        # Ni la base ni Redis entran en liveness: reiniciar el pod no los arregla y corta sus conexiones.
+        readiness:
+          include: readinessState,db
+
+app:
+  # El nombre de este proceso en el registro. En Kubernetes es el nombre del pod.
+  pod: ${POD_NAME:local-${PORT:8080}}
+  # false en las pruebas: heartbeat y reenvío no corren solos.
+  background: true
+  session-ttl: 30s
+  heartbeat-ms: 10000
+  redeliver-after: 5s
+  redeliver-every-ms: 2000
+  batch-size: 100
+  # Conexiones nuevas que este pod acepta por segundo.
+  admission-per-second: ${ADMISSION:50}
+  # Al apagarse, el pod reparte la reconexión de sus clientes dentro de este plazo.
+  drain-spread: ${DRAIN_SPREAD:10s}</code></pre>
+<pre data-lang="shell" data-file=".gitignore"><code>target/
+cluster/kube/</code></pre>
+<pre data-lang="shell" data-file=".gitattributes"><code>*.sh text eol=lf</code></pre>
+<h2 id="paso-a-paso">Paso a paso</h2>
+<h3 id="paso-base">Paso 1. La aplicación y sus valores</h3>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Un solo servicio que es gateway y servicio de mensajes a la vez, con todos los plazos en la configuración.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Separarlos, como en <a href="../modules/m29-whatsapp.html#registro">M29</a>. Con tres pods, la separación agrega un salto y no enseña nada nuevo.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un plazo mal elegido respecto de otro. El TTL del registro (30 s) tiene que cubrir varios heartbeats (10 s).</dd></div>
+</dl>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="f4t f4d">
+<title id="f4t">Los plazos y quién depende de quién</title>
+<desc id="f4d">Heartbeat cada 10 segundos, TTL del registro de 30, reenvío tras 5 segundos sin escribir, apagado repartido en 10.</desc>
+<defs><marker id="f4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">heartbeat</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">cada 10 s</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#f4a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">TTL sess:</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">30 s: 3 heartbeats</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#f4a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">reenvío</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">5 s sin escribir</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#f4a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">apagado</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">repartido en 10 s</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.4.</b> Cambiar uno obliga a mirar los otros.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/chat/ChatApplication.java"><code>package lab.chat;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.scheduling.annotation.EnableScheduling;
+
+@SpringBootApplication
+@EnableScheduling
+@EnableConfigurationProperties(AppProps.class)
+public class ChatApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(ChatApplication.class, args);
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/chat/AppProps.java"><code>package lab.chat;
+
+import java.time.Duration;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@ConfigurationProperties("app")
+public record AppProps(String pod, boolean background, Duration sessionTtl, Duration redeliverAfter,
+        int batchSize, int admissionPerSecond, Duration drainSpread) {
+}</code></pre>
+<h3 id="paso-buzon">Paso 2. El buzón</h3>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>El buzón son las filas de <code>messages</code> sin <code>delivered_at</code>, con un número correlativo por destinatario que sale de una fila contador bloqueada.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Una secuencia de PostgreSQL. Reparte los números antes del commit: la transacción del 41 puede confirmar después de la del 42, y un cursor que ya pasó por el 42 no vuelve por el 41.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>La fila contador es un punto de contención: todos los envíos a una misma persona hacen fila. Para un chat entre amigos está bien; para un grupo enorme, no.</dd></div>
+</dl>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 180" role="img" aria-labelledby="f5t f5d">
+<title id="f5t">Secuencia contra contador bloqueado</title>
+<desc id="f5d">Con una secuencia, el 42 puede confirmarse antes que el 41 y el lector lo salta. Con la fila contador, el segundo espera al commit del primero.</desc>
+<defs><marker id="f5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="148" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="148" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">Con secuencia</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Con contador bloqueado</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">tx A toma 41 (no confirma)</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">tx B toma 42 y confirma</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">el pod entrega 42, cursor = 42</text>
+<text class="dg-small" x="32" y="126" text-anchor="start">tx A confirma 41: queda atrás</text>
+<text class="dg-small" x="32" y="146" text-anchor="start">un ack de 42 lo da por entregado</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">tx A bloquea la fila y toma 41</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">tx B pide la fila y espera</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">tx A confirma</text>
+<text class="dg-small" x="405" y="126" text-anchor="start">tx B toma 42 y confirma</text>
+<text class="dg-small" x="405" y="146" text-anchor="start">los números aparecen en orden</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.5.</b> El ack es acumulativo («tengo todo hasta el 42»), así que un hueco que se llena tarde es un mensaje perdido.</figcaption>
+</figure>
+<p>Es también la idempotencia: la clave primaria es <code>(sender, id)</code>, y el <code>id</code> lo genera el cliente. Un reintento encuentra la fila y devuelve el <code>seq</code> original.</p>
+<pre data-lang="sql" data-file="src/main/resources/db/migration/V1__chat.sql"><code>-- El mensaje y su estado. El buzón de una persona son sus filas sin delivered_at.
+CREATE TABLE messages (
+    sender        text        NOT NULL,
+    id            uuid        NOT NULL,   -- lo genera el cliente: con él se reconoce un reintento
+    recipient     text        NOT NULL,
+    seq           bigint      NOT NULL,   -- orden dentro del buzón del destinatario
+    body          text        NOT NULL CHECK (length(body) BETWEEN 1 AND 4000),
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    delivered_at  timestamptz,
+    read_at       timestamptz,
+    PRIMARY KEY (sender, id),
+    UNIQUE (recipient, seq),
+    CHECK (read_at IS NULL OR delivered_at IS NOT NULL)
+);
+
+-- Índice parcial: solo lo pendiente. Lo entregado sale del índice y no lo hace crecer.
+CREATE INDEX messages_pending ON messages (recipient, seq) WHERE delivered_at IS NULL;
+
+-- Un contador por destinatario. Su fila es además el lock que ordena los envíos a una misma persona.
+CREATE TABLE mailbox_counters (
+    recipient  text   PRIMARY KEY,
+    last_seq   bigint NOT NULL
+);</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/chat/mail/Mailbox.java"><code>package lab.chat.mail;
+
+import java.sql.Timestamp;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+
+import lab.chat.protocol.ServerFrames.Message;
+
+/** El buzón: todo lo que tiene que sobrevivir a un pod está aquí, en PostgreSQL. */
+@Repository
+public class Mailbox {
+
+    /** El resultado de guardar: el número del mensaje, y si ya estaba guardado de un intento anterior. */
+    public record Stored(long seq, boolean duplicate) {
+    }
+
+    public record Changed(String sender, UUID id) {
+    }
+
+    public record Status(UUID id, boolean delivered, boolean read) {
+    }
+
+    private final JdbcClient jdbc;
+
+    public Mailbox(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    @Transactional
+    public Stored store(String sender, UUID id, String recipient, String body) {
+        // Primero el contador: el UPDATE bloquea la fila hasta el COMMIT. Dos envíos a la misma persona
+        // hacen fila aquí, así que los seq se confirman en orden y nunca aparece el 42 antes que el 41.
+        long seq = jdbc.sql("""
+                INSERT INTO mailbox_counters AS c (recipient, last_seq) VALUES (:to, 1)
+                ON CONFLICT (recipient) DO UPDATE SET last_seq = c.last_seq + 1
+                RETURNING last_seq""")
+                .param("to", recipient).query(Long.class).single();
+        Optional&lt;Long&gt; before = jdbc.sql("SELECT seq FROM messages WHERE sender = :from AND id = :id")
+                .param("from", sender).param("id", id).query(Long.class).optional();
+        if (before.isPresent()) {
+            // Un reintento del cliente. Se devuelve el número original y el contador no avanza.
+            jdbc.sql("UPDATE mailbox_counters SET last_seq = last_seq - 1 WHERE recipient = :to")
+                    .param("to", recipient).update();
+            return new Stored(before.get(), true);
+        }
+        jdbc.sql("""
+                INSERT INTO messages (sender, id, recipient, seq, body)
+                VALUES (:from, :id, :to, :seq, :body)""")
+                .param("from", sender).param("id", id).param("to", recipient)
+                .param("seq", seq).param("body", body).update();
+        return new Stored(seq, false);
+    }
+
+    public List&lt;Message&gt; pendingAfter(String recipient, long afterSeq, int limit) {
+        return jdbc.sql("""
+                SELECT seq, id, sender, body, created_at FROM messages
+                WHERE recipient = :to AND delivered_at IS NULL AND seq &gt; :after
+                ORDER BY seq LIMIT :limit""")
+                .param("to", recipient).param("after", afterSeq).param("limit", limit)
+                .query((rs, n) -&gt; new Message(rs.getLong("seq"), rs.getObject("id", UUID.class),
+                        rs.getString("sender"), rs.getString("body"),
+                        rs.getObject("created_at", Timestamp.class).toInstant()))
+                .list();
+    }
+
+    /** De estas personas, las que tienen algo sin confirmar. */
+    public List&lt;String&gt; withPending(List&lt;String&gt; users) {
+        if (users.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.sql("SELECT DISTINCT recipient FROM messages WHERE delivered_at IS NULL AND recipient IN (:users)")
+                .param("users", users).query(String.class).list();
+    }
+
+    /** Ack acumulativo: confirma todo hasta seq y devuelve solo lo que cambió ahora. */
+    public List&lt;Changed&gt; markDelivered(String recipient, long upToSeq) {
+        return jdbc.sql("""
+                UPDATE messages SET delivered_at = now()
+                WHERE recipient = :to AND seq &lt;= :seq AND delivered_at IS NULL
+                RETURNING sender, id""")
+                .param("to", recipient).param("seq", upToSeq)
+                .query((rs, n) -&gt; new Changed(rs.getString("sender"), rs.getObject("id", UUID.class)))
+                .list();
+    }
+
+    /** Leído implica entregado: por eso completa delivered_at si faltaba. */
+    public List&lt;Changed&gt; markRead(String recipient, String sender, long upToSeq) {
+        return jdbc.sql("""
+                UPDATE messages SET read_at = now(), delivered_at = coalesce(delivered_at, now())
+                WHERE recipient = :to AND sender = :from AND seq &lt;= :seq AND read_at IS NULL
+                RETURNING sender, id""")
+                .param("to", recipient).param("from", sender).param("seq", upToSeq)
+                .query((rs, n) -&gt; new Changed(rs.getString("sender"), rs.getObject("id", UUID.class)))
+                .list();
+    }
+
+    public List&lt;Status&gt; statusOf(String sender, List&lt;UUID&gt; ids) {
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.sql("""
+                SELECT id, delivered_at IS NOT NULL AS delivered, read_at IS NOT NULL AS read
+                FROM messages WHERE sender = :from AND id IN (:ids)""")
+                .param("from", sender).param("ids", ids)
+                .query((rs, n) -&gt; new Status(rs.getObject("id", UUID.class), rs.getBoolean("delivered"),
+                        rs.getBoolean("read")))
+                .list();
+    }
+}</code></pre>
+<h3 id="paso-sesion">Paso 3. El protocolo y la conexión</h3>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Por cada conexión, un cursor y un lock. Todo mensaje sale leyendo el buzón desde el cursor, también el que acaba de llegar.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Empujar el texto por Pub/Sub directo a la conexión. Un mensaje nuevo se adelantaría a los pendientes, y el ack del nuevo confirmaría los viejos que aún no salieron.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Una consulta por aviso. Y con el lock, un cliente que lee lento hace esperar a quien quiere escribirle: es lo que arregla la <a href="#hilos">versión con hilos</a>.</dd></div>
+</dl>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="f6t f6d">
+<title id="f6t">Drain: la única forma de entregar</title>
+<desc id="f6d">Llega un aviso, se toma el lock, se leen los pendientes después del cursor en orden, se escriben y el cursor avanza.</desc>
+<defs><marker id="f6a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">aviso</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">wake o conexión</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#f6a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">lock</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">uno por conexión</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#f6a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">SELECT</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">seq &gt; cursor</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#f6a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">escribir</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">cursor = seq</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.6.</b> Con un solo camino de salida, el orden sale de un ORDER BY.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/chat/protocol/ClientFrame.java"><code>package lab.chat.protocol;
+
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Lo que manda el teléfono. Un solo record para todos los tipos: cada uno usa sus campos.
+ * send: id, to, text. delivered: seq. read: from, seq. status: ids. presence: user.
+ */
+public record ClientFrame(String type, UUID id, String to, String text, String from, Long seq,
+        List&lt;UUID&gt; ids, String user) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/chat/protocol/ServerFrames.java"><code>package lab.chat.protocol;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+/** Lo que manda el servidor. El cliente decide por el campo type. */
+public final class ServerFrames {
+
+    private ServerFrames() {
+    }
+
+    public record Welcome(String type, String pod) {
+        public Welcome(String pod) {
+            this("welcome", pod);
+        }
+    }
+
+    /** Enviado: el mensaje ya está guardado. Primer tilde. */
+    public record Sent(String type, UUID id, long seq) {
+        public Sent(UUID id, long seq) {
+            this("sent", id, seq);
+        }
+    }
+
+    public record Message(String type, long seq, UUID id, String from, String text, Instant at) {
+        public Message(long seq, UUID id, String from, String text, Instant at) {
+            this("message", seq, id, from, text, at);
+        }
+    }
+
+    /** state: delivered (segundo tilde) o read. */
+    public record Receipt(String type, String state, List&lt;UUID&gt; ids) {
+        public Receipt(String state, List&lt;UUID&gt; ids) {
+            this("receipt", state, ids);
+        }
+    }
+
+    public record Presence(String type, String user, boolean online, Instant lastSeen) {
+        public Presence(String user, boolean online, Instant lastSeen) {
+            this("presence", user, online, lastSeen);
+        }
+    }
+
+    /** El pod se va: vuelve a conectarte dentro de afterMs. */
+    public record Reconnect(String type, long afterMs) {
+        public Reconnect(long afterMs) {
+            this("reconnect", afterMs);
+        }
+    }
+
+    public record Error(String type, String code, UUID id) {
+        public Error(String code, UUID id) {
+            this("error", code, id);
+        }
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/chat/session/ClientSession.java"><code>package lab.chat.session;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongFunction;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+
+import tools.jackson.databind.json.JsonMapper;
+
+import lab.chat.protocol.ServerFrames.Message;
+
+/**
+ * Una conexión abierta. Un WebSocketSession no admite dos escrituras a la vez y aquí escriben varios hilos:
+ * el de la conexión, el del suscriptor de Redis y el del reenvío. Un lock por conexión los pone en fila.
+ */
+public class ClientSession {
+
+    private static final Logger log = LoggerFactory.getLogger(ClientSession.class);
+
+    private final String user;
+    private final long epoch;
+    private final WebSocketSession socket;
+    private final JsonMapper json;
+    private final LongFunction&lt;List&lt;Message&gt;&gt; pendingAfter;
+    private final ReentrantLock lock = new ReentrantLock();
+
+    /** El último seq escrito en esta conexión y cuándo. Solo se tocan con el lock tomado. */
+    private long cursor;
+    private long lastDeliveryNanos = System.nanoTime();
+
+    public ClientSession(String user, long epoch, WebSocketSession socket, JsonMapper json,
+            LongFunction&lt;List&lt;Message&gt;&gt; pendingAfter) {
+        this.user = user;
+        this.epoch = epoch;
+        this.socket = socket;
+        this.json = json;
+        this.pendingAfter = pendingAfter;
+    }
+
+    public String user() {
+        return user;
+    }
+
+    public long epoch() {
+        return epoch;
+    }
+
+    public String socketId() {
+        return socket.getId();
+    }
+
+    public void send(Object frame) {
+        lock.lock();
+        try {
+            write(frame);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Escribe, en orden, lo que hay en el buzón después del cursor. */
+    public void drain() {
+        lock.lock();
+        try {
+            drainLocked();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Si hace rato que no sale nada y sigue habiendo pendientes, el ack se perdió: se empieza de nuevo. */
+    public void redeliverIfQuiet(Duration quiet) {
+        lock.lock();
+        try {
+            if (System.nanoTime() - lastDeliveryNanos &gt;= quiet.toNanos()) {
+                cursor = 0;
+                drainLocked();
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    public void close(CloseStatus status) {
+        try {
+            socket.close(status);
+        } catch (IOException e) {
+            log.debug("al cerrar {}: {}", user, e.toString());
+        }
+    }
+
+    private void drainLocked() {
+        for (List&lt;Message&gt; batch = pendingAfter.apply(cursor); !batch.isEmpty(); batch = pendingAfter.apply(cursor)) {
+            for (Message message : batch) {
+                if (!write(message)) {
+                    return;
+                }
+                cursor = message.seq();
+                lastDeliveryNanos = System.nanoTime();
+            }
+        }
+    }
+
+    private boolean write(Object frame) {
+        if (!socket.isOpen()) {
+            return false;
+        }
+        try {
+            socket.sendMessage(new TextMessage(json.writeValueAsString(frame)));
+            return true;
+        } catch (IOException | IllegalStateException e) {
+            // No se reintenta: lo que no se confirmó sigue en el buzón para la próxima conexión.
+            log.warn("no se pudo escribir a {}: {}", user, e.toString());
+            close(CloseStatus.SERVER_ERROR);
+            return false;
+        }
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/chat/session/LocalSessions.java"><code>package lab.chat.session;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.springframework.stereotype.Component;
+
+/** Las conexiones que tiene este pod, una por persona. Se pierden con el pod, y está bien. */
+@Component
+public class LocalSessions {
+
+    private final ConcurrentHashMap&lt;String, ClientSession&gt; byUser = new ConcurrentHashMap&lt;&gt;();
+
+    /** Devuelve la conexión anterior de la misma persona, para que quien llama la cierre. */
+    public Optional&lt;ClientSession&gt; put(ClientSession session) {
+        return Optional.ofNullable(byUser.put(session.user(), session));
+    }
+
+    public Optional&lt;ClientSession&gt; get(String user) {
+        return Optional.ofNullable(byUser.get(user));
+    }
+
+    /** Solo quita si la conexión registrada es esta: el cierre tardío de una vieja no saca a la nueva. */
+    public void remove(ClientSession session) {
+        byUser.remove(session.user(), session);
+    }
+
+    public Collection&lt;ClientSession&gt; all() {
+        return List.copyOf(byUser.values());
+    }
+}</code></pre>
+<h3 id="paso-registro">Paso 4. El registro de sesiones y la presencia</h3>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd><code>sess:{usuario} = "epoch|pod"</code> con TTL de 30 s. El epoch sale de un <code>INCR</code> y decide qué conexión es la nueva.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Guardar solo el nombre del pod. El cierre tardío de la conexión vieja borraría la entrada de la nueva, la carrera de <a href="../modules/m29-whatsapp.html#registro-detalle">M29</a>.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>El registro miente hasta 30 s cuando un pod muere sin limpiar. Se acepta, porque equivocarse cuesta poco: el mensaje ya está guardado.</dd></div>
+</dl>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 240" role="img" aria-labelledby="f7t f7d">
+<title id="f7t">El epoch resuelve el cierre tardío</title>
+<desc id="f7d">Beto se conecta a chat-1 con epoch 7, reconecta en chat-2 con epoch 8, y el borrado tardío de chat-1 con epoch 7 no borra nada.</desc>
+<defs><marker id="f7-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="f7-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="f7-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="f7-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">chat-1</text>
+<path class="dg-frame" d="M70.0 40 V230"/>
+<rect class="dg-box" x="323.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="385.0" y="29" text-anchor="middle" style="font-size:13.5px">Redis</text>
+<path class="dg-frame" d="M385.0 40 V230"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">chat-2</text>
+<path class="dg-frame" d="M700.0 40 V230"/>
+<path class="dg-edge" d="M73.0 72 L380.0 72" marker-end="url(#f7-a)"/>
+<rect x="181.9" y="55" width="91.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="66" text-anchor="middle">SET 7|chat-1</text>
+<path class="dg-edge" d="M697.0 106 L390.0 106" marker-end="url(#f7-a)"/>
+<rect x="496.9" y="89" width="91.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="100" text-anchor="middle">SET 8|chat-2</text>
+<path class="dg-edge" style="stroke:var(--fail)" d="M73.0 140 L380.0 140" marker-end="url(#f7-f)"/>
+<rect x="162.1" y="123" width="130.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="134" text-anchor="middle">borrar si 7|chat-1</text>
+<rect x="395.0" y="160" width="118" height="24" rx="3" fill="var(--paper-3)" stroke="var(--rule-strong)"/>
+<text class="dg-tiny" x="405.0" y="176">sigue 8|chat-2</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.7.</b> Compare-and-delete: cada pod borra solo lo que él mismo escribió.</figcaption>
+</figure>
+<p>La presencia sale de la misma clave: estás en línea si tu <code>sess:</code> existe. <code>seen:{usuario}</code> guarda la última señal. No pasa por el buzón porque perderla no importa.</p>
+<pre data-lang="java" data-file="src/main/java/lab/chat/registry/SessionRegistry.java"><code>package lab.chat.registry;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.stereotype.Component;
+
+import lab.chat.AppProps;
+
+/**
+ * En qué pod está cada persona: sess:{usuario} = "epoch|pod", con TTL.
+ * El epoch crece con cada conexión; con él una conexión vieja no puede pisar ni borrar a una nueva.
+ */
+@Component
+public class SessionRegistry {
+
+    public record Entry(long epoch, String pod) {
+        static Entry parse(String value) {
+            int bar = value.indexOf('|');
+            return new Entry(Long.parseLong(value.substring(0, bar)), value.substring(bar + 1));
+        }
+
+        String format() {
+            return epoch + "|" + pod;
+        }
+    }
+
+    // Escribe solo si no hay una conexión más nueva. Devuelve la entrada anterior, o "".
+    private static final RedisScript&lt;String&gt; REGISTER = new DefaultRedisScript&lt;&gt;("""
+            local old = redis.call('GET', KEYS[1])
+            if old and tonumber(string.match(old, '^%d+')) &gt; tonumber(ARGV[2]) then return 'STALE' end
+            redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[3])
+            return old or ''""", String.class);
+
+    // Renueva si sigue siendo mía; si no existe (Redis se reinició), la vuelve a crear.
+    private static final RedisScript&lt;Long&gt; REFRESH = new DefaultRedisScript&lt;&gt;("""
+            local old = redis.call('GET', KEYS[1])
+            if not old or old == ARGV[1] then
+              redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+              return 1
+            end
+            return 0""", Long.class);
+
+    private static final RedisScript&lt;Long&gt; DELETE_IF_MINE = new DefaultRedisScript&lt;&gt;("""
+            if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+            return 0""", Long.class);
+
+    private final StringRedisTemplate redis;
+    private final AppProps props;
+
+    public SessionRegistry(StringRedisTemplate redis, AppProps props) {
+        this.redis = redis;
+        this.props = props;
+    }
+
+    public long nextEpoch(String user) {
+        return redis.opsForValue().increment("epoch:" + user);
+    }
+
+    /** Anota que user está en este pod. Devuelve la entrada que reemplazó, si había una. */
+    public Optional&lt;Entry&gt; register(String user, long epoch) {
+        String old = redis.execute(REGISTER, List.of(key(user)), new Entry(epoch, props.pod()).format(),
+                Long.toString(epoch), ttlSeconds());
+        return old == null || old.isEmpty() || old.equals("STALE") ? Optional.empty() : Optional.of(Entry.parse(old));
+    }
+
+    public void refresh(String user, long epoch) {
+        redis.execute(REFRESH, List.of(key(user)), new Entry(epoch, props.pod()).format(), ttlSeconds());
+        seen(user);
+    }
+
+    /** Compare-and-delete: solo borra si la entrada sigue siendo exactamente la que se vio. */
+    public boolean remove(String user, Entry entry) {
+        return redis.execute(DELETE_IF_MINE, List.of(key(user)), entry.format()) == 1;
+    }
+
+    public Optional&lt;Entry&gt; lookup(String user) {
+        return Optional.ofNullable(redis.opsForValue().get(key(user))).map(Entry::parse);
+    }
+
+    public void seen(String user) {
+        redis.opsForValue().set("seen:" + user, Long.toString(Instant.now().toEpochMilli()));
+    }
+
+    public Optional&lt;Instant&gt; lastSeen(String user) {
+        return Optional.ofNullable(redis.opsForValue().get("seen:" + user))
+                .map(v -&gt; Instant.ofEpochMilli(Long.parseLong(v)));
+    }
+
+    private static String key(String user) {
+        return "sess:" + user;
+    }
+
+    private String ttlSeconds() {
+        return Long.toString(props.sessionTtl().toSeconds());
+    }
+}</code></pre>
+<h3 id="paso-router">Paso 5. Avisar al pod correcto</h3>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Cada pod se suscribe a un solo canal, <code>pod:{nombre}</code>. El aviso no lleva el texto: dice «tienes correo».</dd></div>
+<div><dt>Lo que descartas</dt><dd>Que los pods se llamen por HTTP. Haría falta descubrir sus IPs y manejar timeouts, para mandar algo que se puede perder.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Pub/Sub no guarda nada. Si nadie escucha, <code>PUBLISH</code> devuelve 0: la entrada era vieja y se borra.</dd></div>
+</dl>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="f8t f8d">
+<title id="f8t">Cómo decide el router</title>
+<desc id="f8d">Si la persona está en este pod se aplica directo. Si no, se lee el registro, se publica en el canal de su pod y, si nadie recibe, se borra la entrada.</desc>
+<defs><marker id="f8a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-cache)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">¿está aquí?</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">aplicar directo</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#f8a)"/>
+<rect class="dg-layer" style="--c: var(--l-cache)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">GET sess:</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">sin entrada: fin</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#f8a)"/>
+<rect class="dg-layer" style="--c: var(--l-cache)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">PUBLISH</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">pod:chat-2</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#f8a)"/>
+<rect class="dg-layer" style="--c: var(--l-cache)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">¿0 oyentes?</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">borrar la entrada</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.8.</b> Ningún final de este camino pierde un mensaje.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/chat/routing/Envelope.java"><code>package lab.chat.routing;
+
+import tools.jackson.databind.JsonNode;
+
+/**
+ * Lo que un pod le dice a otro por Pub/Sub.
+ * wake: hay algo en el buzón de user. frame: escríbele esto. evict: cierra su conexión anterior a epoch.
+ * El texto de un mensaje nunca viaja aquí: si el aviso se pierde, no se pierde nada.
+ */
+public record Envelope(String kind, String user, long epoch, JsonNode frame) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/chat/routing/Router.java"><code>package lab.chat.routing;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.stereotype.Component;
+import org.springframework.web.socket.CloseStatus;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+import lab.chat.AppProps;
+import lab.chat.registry.SessionRegistry;
+import lab.chat.session.LocalSessions;
+
+/** Lleva un aviso hasta el pod donde está la persona. Todo aquí es una pista: la garantía es el buzón. */
+@Component
+public class Router {
+
+    private static final Logger log = LoggerFactory.getLogger(Router.class);
+
+    private final SessionRegistry registry;
+    private final LocalSessions sessions;
+    private final StringRedisTemplate redis;
+    private final JsonMapper json;
+    private final AppProps props;
+
+    public Router(SessionRegistry registry, LocalSessions sessions, StringRedisTemplate redis, JsonMapper json,
+            AppProps props) {
+        this.registry = registry;
+        this.sessions = sessions;
+        this.redis = redis;
+        this.json = json;
+        this.props = props;
+    }
+
+    public static String channel(String pod) {
+        return "pod:" + pod;
+    }
+
+    /** Hay correo para user. */
+    public void wake(String user) {
+        route(new Envelope("wake", user, 0, null));
+    }
+
+    /** Un recibo: si se pierde, el cliente lo pregunta con status al reconectar. */
+    public void frame(String user, Object frame) {
+        route(new Envelope("frame", user, 0, json.valueToTree(frame)));
+    }
+
+    public void evict(String pod, String user, long newEpoch) {
+        publish(pod, new Envelope("evict", user, newEpoch, null));
+    }
+
+    private void route(Envelope envelope) {
+        if (sessions.get(envelope.user()).isPresent()) {
+            apply(envelope);
+            return;
+        }
+        try {
+            registry.lookup(envelope.user()).ifPresent(entry -&gt; {
+                // PUBLISH devuelve cuántos suscriptores lo recibieron. Cero: ese pod ya no existe.
+                if (!entry.pod().equals(props.pod()) &amp;&amp; publish(entry.pod(), envelope) &gt; 0) {
+                    return;
+                }
+                if (registry.remove(envelope.user(), entry)) {
+                    log.info("entrada vieja de {} borrada: {} no escucha", envelope.user(), entry.pod());
+                }
+            });
+        } catch (DataAccessException e) {
+            log.warn("sin registro, {} queda para el buzón: {}", envelope.user(), e.getMessage());
+        }
+    }
+
+    private long publish(String pod, Envelope envelope) {
+        Long receivers = redis.convertAndSend(channel(pod), json.writeValueAsString(envelope));
+        return receivers == null ? 0 : receivers;
+    }
+
+    /** Lo que hace el pod que tiene la conexión, venga el aviso de Redis o de sí mismo. */
+    public void apply(Envelope envelope) {
+        sessions.get(envelope.user()).ifPresent(session -&gt; {
+            switch (envelope.kind()) {
+                case "wake" -&gt; session.drain();
+                case "frame" -&gt; {
+                    JsonNode frame = envelope.frame();
+                    session.send(frame);
+                }
+                case "evict" -&gt; {
+                    if (session.epoch() &lt; envelope.epoch()) {
+                        session.close(CloseStatus.NORMAL);
+                    }
+                }
+                default -&gt; log.warn("aviso desconocido: {}", envelope.kind());
+            }
+        });
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/chat/routing/PodChannel.java"><code>package lab.chat.routing;
+
+import java.nio.charset.StandardCharsets;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.listener.ChannelTopic;
+import org.springframework.data.redis.listener.RedisMessageListenerContainer;
+
+import tools.jackson.databind.json.JsonMapper;
+
+import lab.chat.AppProps;
+
+/** Cada pod escucha un solo canal, el suyo: pod:{nombre}. */
+@Configuration
+public class PodChannel {
+
+    @Bean
+    RedisMessageListenerContainer podListener(RedisConnectionFactory factory, Router router, JsonMapper json,
+            AppProps props) {
+        var container = new RedisMessageListenerContainer();
+        container.setConnectionFactory(factory);
+        container.addMessageListener((message, pattern) -&gt; router.apply(
+                json.readValue(new String(message.getBody(), StandardCharsets.UTF_8), Envelope.class)),
+                new ChannelTopic(Router.channel(props.pod())));
+        return container;
+    }
+}</code></pre>
+<h3 id="paso-handler">Paso 6. La puerta y el protocolo</h3>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>El cupo de conexiones nuevas se revisa antes del upgrade, y <code>sent</code> se manda solo después del commit.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Aceptar todo y encolar. Los handshakes a medio hacer consumen lo mismo que hace falta para atender a los que ya están.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un cupo demasiado bajo alarga la vuelta de todos: con 50 por segundo y por pod, 3 000 clientes tardan al menos 20 s entre tres pods.</dd></div>
+</dl>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 160" role="img" aria-labelledby="f9t f9d">
+<title id="f9t">Cuándo confirmar</title>
+<desc id="f9d">Confirmar antes de guardar pierde mensajes si el pod muere; confirmar después obliga al cliente a reintentar, sin pérdida.</desc>
+<defs><marker id="f9a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="128" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="128" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">Confirmar antes</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Confirmar después</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">1. responde sent</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">2. el pod muere</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">3. nunca se guardó</text>
+<text class="dg-small" x="32" y="126" text-anchor="start">Ana ve un tilde y no hay mensaje</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">1. guarda y hace commit</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">2. el pod muere</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">3. Ana no recibe sent</text>
+<text class="dg-small" x="405" y="126" text-anchor="start">reintenta con el mismo id: una fila</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.9.</b> Es store-and-forward, la decisión central de <a href="../modules/m29-whatsapp.html#mensaje">M29</a>.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/chat/ws/Admission.java"><code>package lab.chat.ws;
+
+import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Pattern;
+
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.server.ServerHttpRequest;
+import org.springframework.http.server.ServerHttpResponse;
+import org.springframework.stereotype.Component;
+import org.springframework.web.socket.WebSocketHandler;
+import org.springframework.web.socket.server.HandshakeInterceptor;
+import org.springframework.web.util.UriComponentsBuilder;
+
+import lab.chat.AppProps;
+
+/**
+ * Antes de aceptar el upgrade: quién eres y si queda cupo este segundo.
+ * La identidad por query es del laboratorio: cualquiera puede decir que es cualquiera.
+ */
+@Component
+public class Admission implements HandshakeInterceptor {
+
+    public static final Pattern USER = Pattern.compile("[a-z0-9_-]{1,32}");
+
+    private final int perSecond;
+    private double tokens;
+    private long refilledNanos = System.nanoTime();
+
+    public Admission(AppProps props) {
+        this.perSecond = props.admissionPerSecond();
+        this.tokens = perSecond;
+    }
+
+    /** Token bucket: se rellena perSecond por segundo y guarda como mucho un segundo de ráfaga. */
+    synchronized boolean tryAdmit() {
+        long now = System.nanoTime();
+        tokens = Math.min(perSecond, tokens + (now - refilledNanos) / 1e9 * perSecond);
+        refilledNanos = now;
+        if (tokens &lt; 1) {
+            return false;
+        }
+        tokens -= 1;
+        return true;
+    }
+
+    @Override
+    public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response, WebSocketHandler handler,
+            Map&lt;String, Object&gt; attributes) {
+        String user = UriComponentsBuilder.fromUri(request.getURI()).build().getQueryParams().getFirst("user");
+        if (user == null || !USER.matcher(user).matches()) {
+            response.setStatusCode(HttpStatus.BAD_REQUEST);
+            return false;
+        }
+        if (!tryAdmit()) {
+            response.setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+            response.getHeaders().set(HttpHeaders.RETRY_AFTER,
+                    Integer.toString(ThreadLocalRandom.current().nextInt(1, 6)));
+            return false;
+        }
+        attributes.put("user", user);
+        return true;
+    }
+
+    @Override
+    public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response, WebSocketHandler handler,
+            Exception exception) {
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/chat/ws/ChatHandler.java"><code>package lab.chat.ws;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.stereotype.Component;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
+
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
+
+import lab.chat.AppProps;
+import lab.chat.mail.Mailbox;
+import lab.chat.mail.Mailbox.Changed;
+import lab.chat.protocol.ClientFrame;
+import lab.chat.protocol.ServerFrames;
+import lab.chat.registry.SessionRegistry;
+import lab.chat.routing.Router;
+import lab.chat.session.ClientSession;
+import lab.chat.session.LocalSessions;
+
+/** El protocolo: una conexión por persona y cinco tipos de frame. */
+@Component
+public class ChatHandler extends TextWebSocketHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(ChatHandler.class);
+
+    private final ConcurrentHashMap&lt;String, ClientSession&gt; bySocket = new ConcurrentHashMap&lt;&gt;();
+    private final LocalSessions sessions;
+    private final SessionRegistry registry;
+    private final Mailbox mailbox;
+    private final Router router;
+    private final JsonMapper json;
+    private final AppProps props;
+
+    public ChatHandler(LocalSessions sessions, SessionRegistry registry, Mailbox mailbox, Router router,
+            JsonMapper json, AppProps props) {
+        this.sessions = sessions;
+        this.registry = registry;
+        this.mailbox = mailbox;
+        this.router = router;
+        this.json = json;
+        this.props = props;
+    }
+
+    @Override
+    public void afterConnectionEstablished(WebSocketSession socket) {
+        String user = (String) socket.getAttributes().get("user");
+        long epoch = 0;
+        try {
+            epoch = registry.nextEpoch(user);
+        } catch (DataAccessException e) {
+            log.warn("{} entra sin registro: {}", user, e.getMessage());
+        }
+        var session = new ClientSession(user, epoch, socket, json,
+                after -&gt; mailbox.pendingAfter(user, after, props.batchSize()));
+        bySocket.put(socket.getId(), session);
+        sessions.put(session).ifPresent(old -&gt; old.close(CloseStatus.NORMAL));
+        announce(user, epoch);
+        session.send(new ServerFrames.Welcome(props.pod()));
+        session.drain();
+    }
+
+    /** Escribe la entrada del registro y avisa al pod anterior que suelte su conexión. */
+    private void announce(String user, long epoch) {
+        try {
+            registry.register(user, epoch)
+                    .filter(old -&gt; !old.pod().equals(props.pod()))
+                    .ifPresent(old -&gt; router.evict(old.pod(), user, epoch));
+            registry.seen(user);
+        } catch (DataAccessException e) {
+            log.warn("no se pudo registrar a {}: {}", user, e.getMessage());
+        }
+    }
+
+    @Override
+    protected void handleTextMessage(WebSocketSession socket, TextMessage message) {
+        ClientSession session = bySocket.get(socket.getId());
+        ClientFrame frame;
+        try {
+            frame = json.readValue(message.getPayload(), ClientFrame.class);
+        } catch (JacksonException e) {
+            session.send(new ServerFrames.Error("bad_json", null));
+            return;
+        }
+        switch (String.valueOf(frame.type())) {
+            case "send" -&gt; send(session, frame);
+            case "delivered" -&gt; {
+                if (frame.seq() != null) {
+                    receipts("delivered", mailbox.markDelivered(session.user(), frame.seq()));
+                }
+            }
+            case "read" -&gt; {
+                if (frame.seq() != null &amp;&amp; frame.from() != null) {
+                    receipts("read", mailbox.markRead(session.user(), frame.from(), frame.seq()));
+                }
+            }
+            case "status" -&gt; status(session, frame.ids() == null ? List.of() : frame.ids());
+            case "presence" -&gt; presence(session, String.valueOf(frame.user()));
+            default -&gt; session.send(new ServerFrames.Error("unknown_type", frame.id()));
+        }
+    }
+
+    private void send(ClientSession session, ClientFrame frame) {
+        if (frame.id() == null || frame.to() == null || !Admission.USER.matcher(frame.to()).matches()
+                || frame.text() == null || frame.text().isEmpty() || frame.text().length() &gt; 4000) {
+            session.send(new ServerFrames.Error("bad_send", frame.id()));
+            return;
+        }
+        Mailbox.Stored stored;
+        try {
+            stored = mailbox.store(session.user(), frame.id(), frame.to(), frame.text());
+        } catch (DataAccessException e) {
+            // Sin guardar no hay primer tilde: el cliente reintenta con el mismo id.
+            log.error("no se pudo guardar de {}", session.user(), e);
+            session.send(new ServerFrames.Error("not_saved", frame.id()));
+            return;
+        }
+        // Desde esta línea el mensaje sobrevive a cualquier falla del resto del camino.
+        session.send(new ServerFrames.Sent(frame.id(), stored.seq()));
+        router.wake(frame.to());
+    }
+
+    private void receipts(String state, List&lt;Changed&gt; changed) {
+        Map&lt;String, List&lt;UUID&gt;&gt; bySender = changed.stream().collect(
+                Collectors.groupingBy(Changed::sender, Collectors.mapping(Changed::id, Collectors.toList())));
+        bySender.forEach((sender, ids) -&gt; router.frame(sender, new ServerFrames.Receipt(state, ids)));
+    }
+
+    private void status(ClientSession session, List&lt;UUID&gt; ids) {
+        var found = mailbox.statusOf(session.user(), ids);
+        var read = found.stream().filter(Mailbox.Status::read).map(Mailbox.Status::id).toList();
+        var delivered = found.stream().filter(s -&gt; s.delivered() &amp;&amp; !s.read()).map(Mailbox.Status::id).toList();
+        if (!delivered.isEmpty()) {
+            session.send(new ServerFrames.Receipt("delivered", delivered));
+        }
+        if (!read.isEmpty()) {
+            session.send(new ServerFrames.Receipt("read", read));
+        }
+    }
+
+    private void presence(ClientSession session, String user) {
+        try {
+            session.send(new ServerFrames.Presence(user, registry.lookup(user).isPresent(),
+                    registry.lastSeen(user).orElse(null)));
+        } catch (DataAccessException e) {
+            session.send(new ServerFrames.Error("presence_unknown", null));
+        }
+    }
+
+    @Override
+    public void afterConnectionClosed(WebSocketSession socket, CloseStatus status) {
+        ClientSession session = bySocket.remove(socket.getId());
+        if (session == null) {
+            return;
+        }
+        sessions.remove(session);
+        try {
+            registry.remove(session.user(), new SessionRegistry.Entry(session.epoch(), props.pod()));
+            registry.seen(session.user());
+        } catch (DataAccessException e) {
+            log.warn("la entrada de {} vencerá sola: {}", session.user(), e.getMessage());
+        }
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/chat/ws/WebSocketConfig.java"><code>package lab.chat.ws;
+
+import org.springframework.context.annotation.Configuration;
+import org.springframework.web.socket.config.annotation.EnableWebSocket;
+import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
+import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry;
+
+@Configuration
+@EnableWebSocket
+public class WebSocketConfig implements WebSocketConfigurer {
+
+    private final ChatHandler handler;
+    private final Admission admission;
+
+    public WebSocketConfig(ChatHandler handler, Admission admission) {
+        this.handler = handler;
+        this.admission = admission;
+    }
+
+    @Override
+    public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
+        // Sin setAllowedOrigins: un navegador de otro origen se rechaza. Los clientes sin Origin entran.
+        registry.addHandler(handler, "/ws").addInterceptors(admission);
+    }
+}</code></pre>
+<h3 id="paso-reenvio">Paso 7. Heartbeat y reenvío</h3>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Cada 2 s, el pod busca cuáles de sus conectados tienen pendientes; a quien lleva 5 s sin recibir nada se le vuelve a mandar todo desde el principio.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Un temporizador por mensaje. Sería estado en memoria que se pierde con el pod; la base ya sabe qué falta.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Repetidos: el cliente tiene que descartarlos por <code>id</code>. Un cliente que no lo hace muestra el mensaje varias veces.</dd></div>
+</dl>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 308" role="img" aria-labelledby="f10t f10d">
+<title id="f10t">Un ack perdido</title>
+<desc id="f10d">El pod entrega el mensaje 41, la confirmación se pierde, pasan 5 segundos sin escribir, el pod lo manda otra vez y el cliente lo descarta y confirma.</desc>
+<defs><marker id="f10-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="f10-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="f10-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="f10-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">PostgreSQL</text>
+<path class="dg-frame" d="M70.0 40 V298"/>
+<rect class="dg-box" x="323.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="385.0" y="29" text-anchor="middle" style="font-size:13.5px">chat-2</text>
+<path class="dg-frame" d="M385.0 40 V298"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">Beto</text>
+<path class="dg-frame" d="M700.0 40 V298"/>
+<path class="dg-edge" d="M388.0 72 L695.0 72" marker-end="url(#f10-a)"/>
+<rect x="503.5" y="55" width="78.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="66" text-anchor="middle">message 41</text>
+<path class="dg-edge" style="stroke:var(--fail)" d="M697.0 106 L390.0 106" marker-end="url(#f10-f)"/>
+<rect x="496.9" y="89" width="91.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="100" text-anchor="middle">delivered 41</text>
+<rect x="395.0" y="126" width="132" height="24" rx="3" fill="var(--paper-3)" stroke="var(--rule-strong)"/>
+<text class="dg-tiny" x="405.0" y="142">5 s sin escribir</text>
+<path class="dg-edge" d="M382.0 174 L75.0 174" marker-end="url(#f10-a)"/>
+<rect x="181.9" y="157" width="91.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="168" text-anchor="middle">¿pendientes?</text>
+<path class="dg-edge" d="M388.0 208 L695.0 208" marker-end="url(#f10-a)"/>
+<rect x="503.5" y="191" width="78.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="202" text-anchor="middle">message 41</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M697.0 242 L390.0 242" marker-end="url(#f10-r)"/>
+<rect x="496.9" y="225" width="91.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="236" text-anchor="middle">delivered 41</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.10.</b> Al menos una vez en el servidor, más descarte en el cliente: una sola vez para la persona.</figcaption>
+</figure>
+<p>Este trabajo no usa Redis. Aunque el registro esté caído y ningún aviso llegue, lo pendiente de cada conectado sale en unos segundos.</p>
+<pre data-lang="java" data-file="src/main/java/lab/chat/session/Background.java"><code>package lab.chat.session;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import lab.chat.AppProps;
+import lab.chat.mail.Mailbox;
+import lab.chat.registry.SessionRegistry;
+
+/** Los dos trabajos periódicos de un pod: renovar sus entradas y reenviar lo que nadie confirmó. */
+@Component
+public class Background {
+
+    private static final Logger log = LoggerFactory.getLogger(Background.class);
+
+    private final LocalSessions sessions;
+    private final SessionRegistry registry;
+    private final Mailbox mailbox;
+    private final AppProps props;
+
+    public Background(LocalSessions sessions, SessionRegistry registry, Mailbox mailbox, AppProps props) {
+        this.sessions = sessions;
+        this.registry = registry;
+        this.mailbox = mailbox;
+        this.props = props;
+    }
+
+    @Scheduled(fixedDelayString = "${app.heartbeat-ms}")
+    void heartbeatOnSchedule() {
+        if (props.background()) {
+            heartbeat();
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${app.redeliver-every-ms}")
+    void redeliverOnSchedule() {
+        if (props.background()) {
+            redeliver();
+        }
+    }
+
+    public void heartbeat() {
+        try {
+            sessions.all().forEach(s -&gt; registry.refresh(s.user(), s.epoch()));
+        } catch (DataAccessException e) {
+            log.warn("heartbeat sin Redis: {}", e.getMessage());
+        }
+    }
+
+    /** No usa Redis: aunque el registro esté caído, lo pendiente de mis conexiones se entrega. */
+    public void redeliver() {
+        var users = sessions.all().stream().map(ClientSession::user).toList();
+        for (String user : mailbox.withPending(users)) {
+            sessions.get(user).ifPresent(s -&gt; s.redeliverIfQuiet(props.redeliverAfter()));
+        }
+    }
+}</code></pre>
+<h3 id="paso-apagado">Paso 8. Apagarse sin avalancha y volver con jitter</h3>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Con SIGTERM, el pod manda a cada cliente un <code>reconnect</code> con un retraso al azar dentro de 10 s y espera. El cliente, si la conexión se cae sin aviso, usa <a href="../glosario.html#t-backoff">backoff</a> exponencial con jitter completo.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Dejar que Tomcat cierre todo. Todas las conexiones se cortan en el mismo instante y vuelven en el mismo instante.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>El plazo de Kubernetes. <code>preStop</code> (5 s) más el reparto (10 s) tienen que caber en <code>terminationGracePeriodSeconds</code> (45 s).</dd></div>
+</dl>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="f11t f11d">
+<title id="f11t">El apagado, en orden</title>
+<desc id="f11d">preStop de 5 segundos, SIGTERM, aviso de reconexión repartido en 10 segundos, espera y cierre de Tomcat.</desc>
+<defs><marker id="f11a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">preStop 5 s</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">sale del Service</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#f11a)"/>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">SIGTERM</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">Drainer.stop()</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#f11a)"/>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">reconnect</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">0 a 10 s cada uno</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#f11a)"/>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">Tomcat para</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">ya casi vacío</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.11.</b> Es el draining de <a href="../modules/m29-whatsapp.html#desplegar">M29</a> con los tiempos encogidos.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/chat/ws/Drainer.java"><code>package lab.chat.ws;
+
+import java.util.concurrent.ThreadLocalRandom;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.SmartLifecycle;
+import org.springframework.stereotype.Component;
+
+import lab.chat.AppProps;
+import lab.chat.protocol.ServerFrames;
+import lab.chat.session.LocalSessions;
+
+/**
+ * El apagado. Con SIGTERM, antes de cerrar Tomcat, le pide a cada cliente que vuelva en un momento
+ * distinto y espera a que se vayan. Sin esto, todas las conexiones se cortan en el mismo instante.
+ */
+@Component
+public class Drainer implements SmartLifecycle {
+
+    private static final Logger log = LoggerFactory.getLogger(Drainer.class);
+
+    private final LocalSessions sessions;
+    private final AppProps props;
+    private volatile boolean running;
+
+    public Drainer(LocalSessions sessions, AppProps props) {
+        this.sessions = sessions;
+        this.props = props;
+    }
+
+    @Override
+    public void start() {
+        running = true;
+    }
+
+    @Override
+    public void stop() {
+        running = false;
+        long spread = props.drainSpread().toMillis();
+        var open = sessions.all();
+        log.info("apagando: {} conexiones repartidas en {} ms", open.size(), spread);
+        if (open.isEmpty() || spread &lt;= 0) {
+            return;
+        }
+        open.forEach(s -&gt; s.send(new ServerFrames.Reconnect(ThreadLocalRandom.current().nextLong(spread))));
+        long deadline = System.nanoTime() + props.drainSpread().plusSeconds(1).toNanos();
+        while (!sessions.all().isEmpty() &amp;&amp; System.nanoTime() &lt; deadline) {
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+
+    /** La fase más alta se detiene primero: antes que el servidor web. */
+    @Override
+    public int getPhase() {
+        return Integer.MAX_VALUE;
+    }
+}</code></pre>
+<p>El teléfono es un archivo de Java que se ejecuta sin compilar ni dependencias. Guarda lo que envió sin primer tilde y lo reenvía con el mismo <code>id</code>, y descarta lo repetido.</p>
+<pre data-lang="java" data-file="scripts/Cliente.java"><code>// Un teléfono de consola. Sin dependencias: java scripts/Cliente.java ana
+//   beto: hola        envía          /leer beto   marca como leído      /quien beto   presencia
+// Opciones: --url ws://localhost:8080/ws   --sin-ack (nunca confirma lo que recibe)
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public class Cliente {
+
+    static String url = "ws://localhost:8080/ws";
+    static String user;
+    static boolean ack = true;
+    static volatile WebSocket socket;
+    static volatile int attempt;
+    /** Enviados sin primer tilde: se reenvían al reconectar, con el mismo id. */
+    static final Map&lt;String, String&gt; unsent = new LinkedHashMap&lt;&gt;();
+    static final Map&lt;String, String&gt; mine = new ConcurrentHashMap&lt;&gt;();
+    static final Map&lt;String, Long&gt; lastFrom = new ConcurrentHashMap&lt;&gt;();
+    static final java.util.Set&lt;String&gt; seen = ConcurrentHashMap.newKeySet();
+
+    public static void main(String[] args) throws Exception {
+        user = args[0];
+        for (int i = 1; i &lt; args.length; i++) {
+            if (args[i].equals("--url")) url = args[++i];
+            if (args[i].equals("--sin-ack")) ack = false;
+        }
+        connect();
+        var in = new BufferedReader(new InputStreamReader(System.in));
+        for (String line = in.readLine(); line != null; line = in.readLine()) {
+            if (line.startsWith("/leer ")) {
+                String from = line.substring(6).trim();
+                Long seq = lastFrom.get(from);
+                if (seq != null) write("{\"type\":\"read\",\"from\":\"" + from + "\",\"seq\":" + seq + "}");
+            } else if (line.startsWith("/quien ")) {
+                write("{\"type\":\"presence\",\"user\":\"" + line.substring(7).trim() + "\"}");
+            } else if (line.contains(":")) {
+                String to = line.substring(0, line.indexOf(':')).trim();
+                String text = line.substring(line.indexOf(':') + 1).trim()
+                        .replace("\\", "\\\\").replace("\"", "\\\"");
+                String id = UUID.randomUUID().toString();
+                String frame = "{\"type\":\"send\",\"id\":\"" + id + "\",\"to\":\"" + to
+                        + "\",\"text\":\"" + text + "\"}";
+                synchronized (unsent) { unsent.put(id, frame); }
+                mine.put(id, "pendiente");
+                write(frame);
+            }
+        }
+    }
+
+    /** sendText no admite dos envíos a la vez: este método los pone en fila. */
+    static synchronized void write(String frame) {
+        WebSocket ws = socket;
+        if (ws == null) return;                       // sin conexión: se reenvía al volver
+        try {
+            ws.sendText(frame, true).join();
+        } catch (RuntimeException e) {
+            System.out.println("· no se pudo escribir: " + e.getMessage());
+        }
+    }
+
+    static void connect() {
+        HttpClient.newHttpClient().newWebSocketBuilder()
+                .buildAsync(URI.create(url + "?user=" + user), new Listener())
+                .whenComplete((ws, error) -&gt; {
+                    if (error != null) {
+                        System.out.println("· no entra: " + error.getCause());
+                        retry(backoffMillis());
+                    }
+                });
+    }
+
+    /** Backoff exponencial con jitter completo: al azar entre 0 y un tope que se duplica hasta 30 s. */
+    static long backoffMillis() {
+        long cap = Math.min(30_000, 500L &lt;&lt; Math.min(attempt++, 10));
+        return ThreadLocalRandom.current().nextLong(cap);
+    }
+
+    static void retry(long millis) {
+        System.out.println("· reconecto en " + millis + " ms");
+        CompletableFuture.delayedExecutor(millis, java.util.concurrent.TimeUnit.MILLISECONDS).execute(Cliente::connect);
+    }
+
+    static final class Listener implements WebSocket.Listener {
+        private final StringBuilder partial = new StringBuilder();
+        private long planned = -1;
+
+        @Override
+        public void onOpen(WebSocket ws) {
+            socket = ws;
+            attempt = 0;
+            ws.request(1);
+        }
+
+        @Override
+        public CompletionStage&lt;?&gt; onText(WebSocket ws, CharSequence data, boolean last) {
+            partial.append(data);
+            if (last) {
+                handle(partial.toString());
+                partial.setLength(0);
+            }
+            ws.request(1);
+            return null;
+        }
+
+        @Override
+        public CompletionStage&lt;?&gt; onClose(WebSocket ws, int status, String reason) {
+            socket = null;
+            retry(planned &gt;= 0 ? planned : backoffMillis());
+            return null;
+        }
+
+        @Override
+        public void onError(WebSocket ws, Throwable error) {
+            socket = null;
+            retry(backoffMillis());
+        }
+
+        private void handle(String json) {
+            String type = field(json, "type");
+            switch (type) {
+                case "welcome" -&gt; {
+                    System.out.println("· conectado a " + field(json, "pod"));
+                    CompletableFuture.runAsync(Cliente::resume);
+                }
+                case "sent" -&gt; {
+                    String id = field(json, "id");
+                    synchronized (unsent) { unsent.remove(id); }
+                    mine.putIfAbsent(id, "enviado");
+                    mine.computeIfPresent(id, (k, v) -&gt; v.equals("pendiente") ? "enviado" : v);
+                    System.out.println("✓ enviado " + id.substring(0, 8));
+                }
+                case "message" -&gt; {
+                    String id = field(json, "id");
+                    String from = field(json, "from");
+                    long seq = Long.parseLong(field(json, "seq"));
+                    lastFrom.put(from, seq);
+                    System.out.println(seen.add(from + id)
+                            ? "[" + seq + "] " + from + ": " + field(json, "text")
+                            : "· duplicado descartado, seq " + seq);
+                    if (ack) {
+                        CompletableFuture.runAsync(() -&gt; write("{\"type\":\"delivered\",\"seq\":" + seq + "}"));
+                    }
+                }
+                case "receipt" -&gt; {
+                    String state = field(json, "state");
+                    Matcher ids = Pattern.compile("[0-9a-f]{8}-[0-9a-f-]{27}").matcher(json);
+                    while (ids.find()) {
+                        mine.put(ids.group(), state);
+                        System.out.println((state.equals("read") ? "✓✓ leído " : "✓✓ entregado ")
+                                + ids.group().substring(0, 8));
+                    }
+                }
+                case "reconnect" -&gt; {
+                    // Sigue conectado hasta que le toca: así cada cliente se va en un momento distinto.
+                    long afterMs = Long.parseLong(field(json, "afterMs"));
+                    System.out.println("· el pod se apaga; me cambio en " + afterMs + " ms");
+                    planned = 0;
+                    CompletableFuture.delayedExecutor(afterMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                            .execute(() -&gt; socket.sendClose(WebSocket.NORMAL_CLOSURE, "drain"));
+                }
+                default -&gt; System.out.println(json);
+            }
+        }
+    }
+
+    /** Al volver: reenviar lo que no tiene primer tilde y preguntar por los recibos que faltan. */
+    static void resume() {
+        synchronized (unsent) { unsent.values().forEach(Cliente::write); }
+        var ids = mine.entrySet().stream().filter(e -&gt; !e.getValue().equals("read"))
+                .map(e -&gt; "\"" + e.getKey() + "\"").toList();
+        if (!ids.isEmpty()) write("{\"type\":\"status\",\"ids\":[" + String.join(",", ids) + "]}");
+    }
+
+    static String field(String json, String name) {
+        Matcher m = Pattern.compile("\"" + name + "\":(?:\"((?:[^\"\\\\]|\\\\.)*)\"|([0-9]+))").matcher(json);
+        if (!m.find()) return "";
+        return m.group(1) != null ? m.group(1).replace("\\\"", "\"").replace("\\\\", "\\") : m.group(2);
+    }
+}</code></pre>
+<aside class="callout callout--try">
+  <p class="callout-label">Pruébalo ahora</p>
+<pre data-lang="bash"><code>docker compose up -d --wait
+mvn spring-boot:run                       # terminal 1: local-8080
+PORT=8081 mvn spring-boot:run             # terminal 2: local-8081
+java scripts/Cliente.java ana             # terminal 3
+java scripts/Cliente.java beto --url ws://localhost:8081/ws   # terminal 4
+# en la terminal de ana, escribe:
+beto: hola</code></pre>
+  <p>En PowerShell, la segunda instancia es <code>$env:PORT=8081; mvn spring-boot:run</code>. Ana ve <code>✓ enviado</code> y <code>✓✓ entregado</code>; Beto ve <code>[1] ana: hola</code>. Escribe <code>/leer ana</code> en la de Beto y Ana ve <code>✓✓ leído</code>. Cada cliente dice a qué proceso está conectado: son distintos, y el mensaje cruzó por Redis.</p>
+</aside>
+<h3 id="paso-k3s">Paso 9. Tres pods en k3s</h3>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Un k3s de un nodo dentro de un contenedor, con Traefik como <code>Gateway</code> y los datos dentro del clúster.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Tres nodos y CloudNativePG, como en A07. Aquí se rompen pods, no nodos ni bases.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>El contenedor de k3s es <code>privileged</code>: úsalo solo en tu máquina. Todos los puertos quedan en <code>127.0.0.1</code>.</dd></div>
+</dl>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="f12t f12d">
+<title id="f12t">De tu código a tres pods</title>
+<desc id="f12d">Se compila el jar, se construye la imagen, se sube al registro local y k3s la baja para tres réplicas.</desc>
+<defs><marker id="f12a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">mvn package</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">chat-0.1.0.jar</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#f12a)"/>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">docker build</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">chat:1</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#f12a)"/>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">registry</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">localhost:5000</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#f12a)"/>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">Deployment</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">3 réplicas</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.12.</b> El nombre del pod llega por POD_NAME y es el que aparece en el registro.</figcaption>
+</figure>
+<pre data-lang="yaml" data-file="cluster/compose.yaml"><code># Un k3s de un solo nodo dentro de un contenedor, y un registro de imágenes al lado.
+name: a23-cluster
+
+services:
+  server:
+    image: rancher/k3s:v1.36.8-k3s1
+    # k3s crea contenedores dentro del contenedor: por eso necesita privileged. Solo para el laboratorio.
+    privileged: true
+    hostname: k3s-server
+    command: ["server", "--tls-san=127.0.0.1"]
+    environment:
+      K3S_KUBECONFIG_OUTPUT: /output/kubeconfig.yaml
+      K3S_KUBECONFIG_MODE: "666"
+    tmpfs:
+      - /run
+      - /var/run
+    volumes:
+      - ./registries.yaml:/etc/rancher/k3s/registries.yaml:ro
+      - ./traefik-config.yaml:/var/lib/rancher/k3s/server/manifests/traefik-config.yaml:ro
+      - ./kube:/output
+    ports:
+      - "127.0.0.1:6443:6443"   # API de Kubernetes
+      - "127.0.0.1:8080:80"     # Traefik: la entrada del Gateway
+    healthcheck:
+      test: ["CMD", "kubectl", "get", "--raw=/readyz"]
+      interval: 5s
+      retries: 30
+
+  # docker push localhost:5000/chat:1 desde tu máquina; el nodo la baja de registry:5000.
+  registry:
+    image: registry:3
+    ports:
+      - "127.0.0.1:5000:5000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:5000/v2/"]
+      interval: 5s
+      retries: 20</code></pre>
+<pre data-lang="yaml" data-file="cluster/registries.yaml"><code>mirrors:
+  "localhost:5000":
+    endpoint:
+      - "http://registry:5000"</code></pre>
+<pre data-lang="yaml" data-file="cluster/traefik-config.yaml"><code># k3s instala Traefik con Helm. Este HelmChartConfig enciende el proveedor de Gateway API
+# y no crea un Gateway propio: el nuestro está en k8s/gateway.yaml.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    providers:
+      kubernetesGateway:
+        enabled: true
+    gateway:
+      enabled: false</code></pre>
+<pre data-lang="dockerfile" data-file="Dockerfile"><code>FROM eclipse-temurin:25-jre
+WORKDIR /app
+COPY target/chat-0.1.0.jar app.jar
+EXPOSE 8080
+# Forma exec: la JVM es el proceso 1 y recibe el SIGTERM de Kubernetes.
+ENTRYPOINT ["java", "-jar", "app.jar"]</code></pre>
+<pre data-lang="yaml" data-file="k8s/namespace.yaml"><code>apiVersion: v1
+kind: Namespace
+metadata:
+  name: chat</code></pre>
+<pre data-lang="yaml" data-file="k8s/datos.yaml"><code># PostgreSQL, PgBouncer y Redis dentro del clúster, de una sola réplica cada uno.
+# Es un laboratorio de gateways: la alta disponibilidad de los datos queda fuera.
+apiVersion: v1
+kind: Secret
+metadata: { name: db, namespace: chat }
+stringData:
+  password: app          # credencial de juguete
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: postgres, namespace: chat }
+spec:
+  selector: { matchLabels: { app: postgres } }
+  strategy: { type: Recreate }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:18
+          env:
+            - { name: POSTGRES_DB, value: app }
+            - { name: POSTGRES_USER, value: app }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: db, key: password } }
+          ports: [ { containerPort: 5432 } ]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "app", "-d", "app"] }
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: chat }
+spec:
+  selector: { app: postgres }
+  ports: [ { port: 5432 } ]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: pgbouncer, namespace: chat }
+spec:
+  selector: { matchLabels: { app: pgbouncer } }
+  template:
+    metadata: { labels: { app: pgbouncer } }
+    spec:
+      containers:
+        - name: pgbouncer
+          image: edoburu/pgbouncer:v1.26.2-p0
+          env:
+            - { name: DB_HOST, value: postgres }
+            - { name: DB_USER, value: app }
+            - { name: DB_NAME, value: app }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: db, key: password } }
+            - { name: AUTH_TYPE, value: scram-sha-256 }
+            - { name: POOL_MODE, value: transaction }
+            - { name: DEFAULT_POOL_SIZE, value: "20" }
+            - { name: MAX_CLIENT_CONN, value: "500" }
+          ports: [ { containerPort: 5432 } ]
+          readinessProbe:
+            tcpSocket: { port: 5432 }
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata: { name: pgbouncer, namespace: chat }
+spec:
+  selector: { app: pgbouncer }
+  ports: [ { port: 5432 } ]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: redis, namespace: chat }
+spec:
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:8.10
+          args: ["--save", "", "--appendonly", "no"]
+          ports: [ { containerPort: 6379 } ]
+          readinessProbe:
+            exec: { command: ["redis-cli", "ping"] }
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: chat }
+spec:
+  selector: { app: redis }
+  ports: [ { port: 6379 } ]</code></pre>
+<pre data-lang="yaml" data-file="k8s/app.yaml"><code>apiVersion: apps/v1
+kind: Deployment
+metadata: { name: chat, namespace: chat }
+spec:
+  replicas: 3
+  selector: { matchLabels: { app: chat } }
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1          # el pod nuevo está listo antes de apagar uno viejo
+      maxUnavailable: 0
+  template:
+    metadata: { labels: { app: chat } }
+    spec:
+      terminationGracePeriodSeconds: 45   # preStop + drain-spread + margen
+      containers:
+        - name: app
+          image: localhost:5000/chat:1
+          ports: [ { name: http, containerPort: 8080 } ]
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - { name: DB_URL, value: "jdbc:postgresql://pgbouncer:5432/app" }
+            - { name: FLYWAY_URL, value: "jdbc:postgresql://postgres:5432/app" }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: db, key: password } }
+            - { name: REDIS_HOST, value: redis }
+            - { name: ADMISSION, value: "50" }
+            - { name: DRAIN_SPREAD, value: 10s }
+            - { name: JAVA_TOOL_OPTIONS, value: "-XX:MaxRAMPercentage=75" }
+          resources:
+            requests: { cpu: 250m, memory: 384Mi }
+            limits: { memory: 512Mi }
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: http }
+            periodSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              sleep: { seconds: 5 }   # Traefik deja de mandar conexiones nuevas antes del SIGTERM
+---
+apiVersion: v1
+kind: Service
+metadata: { name: chat, namespace: chat }
+spec:
+  selector: { app: chat }
+  ports: [ { name: http, port: 8080, targetPort: http } ]</code></pre>
+<pre data-lang="yaml" data-file="k8s/gateway.yaml"><code>apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: { name: entrada, namespace: chat }
+spec:
+  gatewayClassName: traefik
+  listeners:
+    - name: web
+      protocol: HTTP
+      port: 8000          # el entryPoint "web" de Traefik; afuera es el 80 de su Service
+      allowedRoutes:
+        namespaces: { from: Same }
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: { name: chat, namespace: chat }
+spec:
+  parentRefs: [ { name: entrada } ]
+  rules:
+    - matches: [ { path: { type: PathPrefix, value: /ws } } ]
+      backendRefs: [ { name: chat, port: 8080 } ]</code></pre>
+<pre data-lang="bash" data-file="scripts/desplegar.sh"><code>#!/usr/bin/env bash
+# Compila, construye la imagen, la sube al registro local y aplica los manifiestos.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export KUBECONFIG="$PWD/cluster/kube/kubeconfig.yaml"
+
+mvn -q -DskipTests package
+docker compose -f cluster/compose.yaml up -d --wait
+docker build -t localhost:5000/chat:1 .
+docker push localhost:5000/chat:1
+
+kubectl apply -f k8s/namespace.yaml
+kubectl apply -f k8s/datos.yaml
+kubectl -n chat rollout status deploy/postgres --timeout=180s
+kubectl apply -f k8s/app.yaml
+# Los CRD de Gateway API los instala Traefik al arrancar: puede tardar un poco.
+kubectl wait --for=condition=Established crd/gateways.gateway.networking.k8s.io --timeout=180s
+kubectl apply -f k8s/gateway.yaml
+kubectl -n chat rollout status deploy/chat --timeout=300s
+kubectl -n chat get pods -o wide</code></pre>
+<aside class="callout callout--try">
+  <p class="callout-label">Pruébalo ahora</p>
+<pre data-lang="bash"><code>docker compose down            # libera los puertos del paso anterior
+bash scripts/desplegar.sh
+java scripts/Cliente.java ana</code></pre>
+  <p>El último comando del script lista tres pods <code>chat-…</code> en <code>Running</code> y <code>1/1</code>. El cliente entra por <code>localhost:8080</code>, que ahora es Traefik, y dice a qué pod llegó. Los scripts son de bash: en Windows, córrelos en Git Bash.</p>
+</aside>
+<h2 id="decisiones">Decisiones guiadas</h2>
+<p>Ocho decisiones sobre el chat que acabas de construir. Respóndelas antes de romperlo.</p>
+<div data-exercise="a23-chat"></div>
+<h2 id="comprueba">Cómo comprobar que funciona</h2>
+<h3 id="comprueba-pruebas">Las pruebas</h3>
+<p>Levantan la aplicación entera con un PostgreSQL y un Redis en contenedores, y le hablan por WebSocket como lo haría un teléfono. El heartbeat y el reenvío no corren solos: cada prueba los llama cuando le toca, para no depender del reloj.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="f13t f13d">
+<title id="f13t">Qué cubre cada clase</title>
+<desc id="f13d">DeliveryTest cubre el camino feliz, FailureTest las fallas y ConcurrencyTest las carreras.</desc>
+<defs><marker id="f13a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="20" width="216.667" height="70" rx="8"/>
+<text class="dg-label" x="128.33333333333331" y="46" text-anchor="middle">DeliveryTest</text>
+<text class="dg-tiny" x="128.33333333333331" y="66" text-anchor="middle">4: estados, buzón, id</text>
+<path class="dg-edge" d="M238.667 55 H272.667" marker-end="url(#f13a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="276.667" y="20" width="216.667" height="70" rx="8"/>
+<text class="dg-label" x="384.99999999999994" y="46" text-anchor="middle">FailureTest</text>
+<text class="dg-tiny" x="384.99999999999994" y="66" text-anchor="middle">4: ack, registro, epoch</text>
+<path class="dg-edge" d="M495.333 55 H529.333" marker-end="url(#f13a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="533.333" y="20" width="216.667" height="70" rx="8"/>
+<text class="dg-label" x="641.6666666666666" y="46" text-anchor="middle">ConcurrencyTest</text>
+<text class="dg-tiny" x="641.6666666666666" y="66" text-anchor="middle">3: seq, id, escritura</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.13.</b> Once pruebas. Se corren con mvn verify y necesitan Docker.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/test/java/lab/chat/TestcontainersConfig.java"><code>package lab.chat;
+
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Bean;
+import org.springframework.test.context.DynamicPropertyRegistrar;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+@TestConfiguration(proxyBeanMethods = false)
+public class TestcontainersConfig {
+
+    @Bean
+    @ServiceConnection
+    PostgreSQLContainer postgres() {
+        return new PostgreSQLContainer("postgres:18");
+    }
+
+    @Bean
+    @ServiceConnection(name = "redis")
+    GenericContainer&lt;?&gt; redis() {
+        return new GenericContainer&lt;&gt;("redis:8.10").withExposedPorts(6379);
+    }
+
+    // Flyway tiene su propia URL en application.yaml: aquí apunta al mismo contenedor.
+    @Bean
+    DynamicPropertyRegistrar flywayEnElContenedor(PostgreSQLContainer postgres) {
+        return registry -&gt; {
+            registry.add("spring.flyway.url", postgres::getJdbcUrl);
+            registry.add("spring.flyway.user", postgres::getUsername);
+            registry.add("spring.flyway.password", postgres::getPassword);
+        };
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/chat/TestClient.java"><code>package lab.chat;
+
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+
+import java.io.IOException;
+import java.util.UUID;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.client.standard.StandardWebSocketClient;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/** Un teléfono para las pruebas: guarda cada frame que llega y deja pedirlos por tipo. */
+class TestClient implements AutoCloseable {
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    private final BlockingQueue&lt;JsonNode&gt; frames = new LinkedBlockingQueue&lt;&gt;();
+    private final WebSocketSession socket;
+
+    TestClient(int port, String user) throws Exception {
+        socket = new StandardWebSocketClient().execute(new TextWebSocketHandler() {
+            @Override
+            protected void handleTextMessage(WebSocketSession s, TextMessage message) {
+                frames.add(JSON.readTree(message.getPayload()));
+            }
+        }, "ws://localhost:" + port + "/ws?user=" + user).get(5, TimeUnit.SECONDS);
+        await("welcome");
+    }
+
+    void write(String frame) throws IOException {
+        socket.sendMessage(new TextMessage(frame));
+    }
+
+    UUID send(String to, String text) throws IOException {
+        UUID id = UUID.randomUUID();
+        send(id, to, text);
+        return id;
+    }
+
+    void send(UUID id, String to, String text) throws IOException {
+        write("{\"type\":\"send\",\"id\":\"" + id + "\",\"to\":\"" + to + "\",\"text\":\"" + text + "\"}");
+    }
+
+    /** El siguiente frame de ese tipo, dentro de 5 s. Los de otros tipos se descartan. */
+    JsonNode await(String type) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        JsonNode frame;
+        while ((frame = frames.poll(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) != null) {
+            if (frame.get("type").asString().equals(type)) {
+                return frame;
+            }
+        }
+        assertNotNull(frame, "no llegó ningún " + type);
+        return null;
+    }
+
+    @Override
+    public void close() throws IOException {
+        socket.close();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/chat/IntegrationTest.java"><code>package lab.chat;
+
+import java.util.function.BooleanSupplier;
+
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.simple.JdbcClient;
+
+/**
+ * La base de las pruebas: la aplicación entera con un PostgreSQL y un Redis de verdad.
+ * background=false: ni el heartbeat ni el reenvío corren solos. redeliver-after=0 para no esperar 5 s.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {"app.background=false", "app.redeliver-after=0s", "app.pod=prueba",
+                "app.admission-per-second=1000", "app.drain-spread=0s"})
+@Import(TestcontainersConfig.class)
+public abstract class IntegrationTest {
+
+    @LocalServerPort
+    protected int port;
+    @Autowired
+    protected JdbcClient jdbc;
+    @Autowired
+    protected StringRedisTemplate redis;
+
+    @BeforeEach
+    void cleanSlate() {
+        jdbc.sql("TRUNCATE messages, mailbox_counters").update();
+        redis.execute(connection -&gt; {
+            connection.serverCommands().flushDb();
+            return null;
+        }, true);
+    }
+
+    protected long count(String sql) {
+        return jdbc.sql(sql).query(Long.class).single();
+    }
+
+    /** Para lo que ocurre en otro hilo: reintenta hasta 5 s en lugar de dormir un tiempo fijo. */
+    protected static void eventually(BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (!condition.getAsBoolean()) {
+            Assertions.assertTrue(System.nanoTime() &lt; deadline, "no se cumplió en 5 s");
+            Thread.sleep(20);
+        }
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/chat/DeliveryTest.java"><code>package lab.chat;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import java.util.UUID;
+
+import org.junit.jupiter.api.Test;
+
+class DeliveryTest extends IntegrationTest {
+
+    @Test
+    void the_three_states_arrive_in_order() throws Exception {
+        try (var ana = new TestClient(port, "ana"); var beto = new TestClient(port, "beto")) {
+            var id = ana.send("beto", "hola");
+
+            assertEquals(1, ana.await("sent").get("seq").asLong());
+            var message = beto.await("message");
+            assertEquals("hola", message.get("text").asString());
+            assertEquals("ana", message.get("from").asString());
+
+            beto.write("{\"type\":\"delivered\",\"seq\":1}");
+            var delivered = ana.await("receipt");
+            assertEquals("delivered", delivered.get("state").asString());
+            assertEquals(id.toString(), delivered.get("ids").get(0).asString());
+
+            beto.write("{\"type\":\"read\",\"from\":\"ana\",\"seq\":1}");
+            assertEquals("read", ana.await("receipt").get("state").asString());
+        }
+    }
+
+    @Test
+    void offline_messages_arrive_in_order_on_connect() throws Exception {
+        try (var ana = new TestClient(port, "ana")) {
+            ana.send("beto", "uno");
+            ana.await("sent");
+            ana.send("beto", "dos");
+            ana.await("sent");
+        }
+        try (var beto = new TestClient(port, "beto")) {
+            assertEquals("uno", beto.await("message").get("text").asString());
+            assertEquals("dos", beto.await("message").get("text").asString());
+        }
+    }
+
+    @Test
+    void retrying_the_same_id_stores_one_message() throws Exception {
+        try (var ana = new TestClient(port, "ana")) {
+            var id = ana.send("beto", "hola");
+            long first = ana.await("sent").get("seq").asLong();
+            ana.send(id, "beto", "hola");
+
+            assertEquals(first, ana.await("sent").get("seq").asLong());
+            assertEquals(1, count("SELECT count(*) FROM messages"));
+            assertEquals(1, count("SELECT last_seq FROM mailbox_counters WHERE recipient = 'beto'"));
+        }
+    }
+
+    @Test
+    void a_receipt_lost_while_offline_is_recovered_with_status() throws Exception {
+        UUID id;
+        try (var ana = new TestClient(port, "ana")) {
+            id = ana.send("beto", "hola");
+            ana.await("sent");
+        }
+        try (var beto = new TestClient(port, "beto")) {
+            beto.await("message");
+            beto.write("{\"type\":\"delivered\",\"seq\":1}");
+            eventually(() -&gt; count("SELECT count(*) FROM messages WHERE delivered_at IS NOT NULL") == 1);
+        }
+        try (var ana = new TestClient(port, "ana")) {
+            ana.write("{\"type\":\"status\",\"ids\":[\"" + id + "\"]}");
+            assertEquals("delivered", ana.await("receipt").get("state").asString());
+        }
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/chat/FailureTest.java"><code>package lab.chat;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+import org.junit.jupiter.api.Test;
+
+import org.springframework.beans.factory.annotation.Autowired;
+
+import lab.chat.registry.SessionRegistry;
+import lab.chat.session.Background;
+
+class FailureTest extends IntegrationTest {
+
+    @Autowired
+    private Background background;
+    @Autowired
+    private SessionRegistry registry;
+
+    @Test
+    void without_ack_the_message_is_sent_again() throws Exception {
+        try (var ana = new TestClient(port, "ana"); var beto = new TestClient(port, "beto")) {
+            ana.send("beto", "hola");
+            var first = beto.await("message");
+
+            background.redeliver();
+
+            var again = beto.await("message");
+            assertEquals(first.get("id").asString(), again.get("id").asString());
+            assertEquals(first.get("seq").asLong(), again.get("seq").asLong());
+        }
+    }
+
+    @Test
+    void a_stale_entry_is_deleted_and_the_message_waits() throws Exception {
+        redis.opsForValue().set("sess:carla", "0|chat-fantasma");
+        try (var ana = new TestClient(port, "ana")) {
+            ana.send("carla", "estás?");
+            ana.await("sent");
+
+            eventually(() -&gt; redis.opsForValue().get("sess:carla") == null);
+        }
+        assertEquals(1, count("SELECT count(*) FROM messages WHERE delivered_at IS NULL"));
+    }
+
+    @Test
+    void an_old_connection_cannot_delete_a_newer_entry() {
+        long old = registry.nextEpoch("ana");
+        long current = registry.nextEpoch("ana");
+        registry.register("ana", current);
+
+        registry.remove("ana", new SessionRegistry.Entry(old, "prueba"));
+        assertEquals(current, registry.lookup("ana").orElseThrow().epoch());
+
+        registry.register("ana", old);                       // un registro que llega tarde
+        assertEquals(current, registry.lookup("ana").orElseThrow().epoch());
+    }
+
+    @Test
+    void closing_the_connection_removes_the_entry() throws Exception {
+        try (var ana = new TestClient(port, "ana")) {
+            assertEquals("prueba", registry.lookup("ana").orElseThrow().pod());
+        }
+        eventually(() -&gt; redis.opsForValue().get("sess:ana") == null);
+        assertNull(redis.opsForValue().get("sess:ana"));
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/chat/ConcurrencyTest.java"><code>package lab.chat;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.LongStream;
+
+import org.junit.jupiter.api.Test;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+
+import tools.jackson.databind.json.JsonMapper;
+
+import lab.chat.mail.Mailbox;
+import lab.chat.protocol.ServerFrames;
+import lab.chat.protocol.ServerFrames.Message;
+import lab.chat.session.ClientSession;
+
+class ConcurrencyTest extends IntegrationTest {
+
+    @Autowired
+    private Mailbox mailbox;
+
+    /** Prepara las tareas y las suelta a la vez con un CountDownLatch. */
+    private static &lt;T&gt; List&lt;T&gt; allAtOnce(List&lt;Callable&lt;T&gt;&gt; tasks) throws Exception {
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var futures = tasks.stream().map(task -&gt; pool.submit(() -&gt; {
+                start.await();
+                return task.call();
+            })).toList();
+            start.countDown();
+            var results = new ArrayList&lt;T&gt;();
+            for (var future : futures) {
+                results.add(future.get(20, TimeUnit.SECONDS));
+            }
+            return results;
+        }
+    }
+
+    @Test
+    void concurrent_senders_get_seqs_without_gaps() throws Exception {
+        List&lt;Callable&lt;Long&gt;&gt; tasks = new ArrayList&lt;&gt;();
+        for (int i = 0; i &lt; 50; i++) {
+            String sender = "u" + i;
+            tasks.add(() -&gt; mailbox.store(sender, UUID.randomUUID(), "beto", "hola").seq());
+        }
+        var seqs = allAtOnce(tasks).stream().sorted().toList();
+
+        assertEquals(LongStream.rangeClosed(1, 50).boxed().toList(), seqs);
+    }
+
+    @Test
+    void the_same_message_from_two_connections_is_stored_once() throws Exception {
+        UUID id = UUID.randomUUID();
+        List&lt;Callable&lt;Boolean&gt;&gt; tasks = Collections.nCopies(20,
+                () -&gt; mailbox.store("ana", id, "beto", "hola").duplicate());
+
+        var duplicates = allAtOnce(tasks).stream().filter(d -&gt; d).count();
+
+        assertEquals(19, duplicates);
+        assertEquals(1, count("SELECT last_seq FROM mailbox_counters WHERE recipient = 'beto'"));
+    }
+
+    @Test
+    void one_session_is_never_written_by_two_threads() throws Exception {
+        var writing = new AtomicBoolean();
+        var overlaps = new AtomicInteger();
+        var written = Collections.synchronizedList(new ArrayList&lt;String&gt;());
+        var socket = mock(WebSocketSession.class);
+        when(socket.isOpen()).thenReturn(true);
+        doAnswer(call -&gt; {
+            if (!writing.compareAndSet(false, true)) {
+                overlaps.incrementAndGet();
+            }
+            written.add(((TextMessage) call.getArgument(0)).getPayload());
+            Thread.sleep(1);                                  // una escritura que tarda abre la ventana
+            writing.set(false);
+            return null;
+        }).when(socket).sendMessage(any());
+
+        var inbox = LongStream.rangeClosed(1, 30)
+                .mapToObj(seq -&gt; new Message(seq, UUID.randomUUID(), "ana", "m" + seq, Instant.EPOCH))
+                .toList();
+        var session = new ClientSession("beto", 1, socket, JsonMapper.builder().build(),
+                after -&gt; inbox.stream().filter(m -&gt; m.seq() &gt; after).limit(10).toList());
+
+        List&lt;Callable&lt;Void&gt;&gt; tasks = new ArrayList&lt;&gt;();
+        for (int i = 0; i &lt; 20; i++) {
+            tasks.add(() -&gt; {
+                session.drain();
+                return null;
+            });
+            tasks.add(() -&gt; {
+                session.send(new ServerFrames.Welcome("x"));
+                return null;
+            });
+        }
+        allAtOnce(tasks);
+        eventually(() -&gt; written.size() &gt;= 50);               // 30 mensajes y 20 frames sueltos
+
+        assertEquals(0, overlaps.get());
+        var messages = written.stream().filter(w -&gt; w.contains("\"message\"")).toList();
+        assertEquals(30, messages.size(), "cada mensaje una sola vez");
+        for (int i = 0; i &lt; 30; i++) {
+            assertTrue(messages.get(i).contains("\"seq\":" + (i + 1) + ","), "en orden");
+        }
+    }
+}</code></pre>
+<aside class="callout callout--try">
+  <p class="callout-label">Pruébalo ahora</p>
+<pre data-lang="bash"><code>mvn verify</code></pre>
+  <p>Tienen que correr 11 pruebas sin fallas. No hay Gatling en esta guía: la carga que interesa son conexiones abiertas que se caen juntas, y la genera <code>Tormenta.java</code> en la falla 4.</p>
+</aside>
+<h3 id="comprueba-fallas">Las cuatro fallas</h3>
+<p>Se provocan en el clúster del paso 9. Cada script se detiene y te pide que actúes en otra terminal. Todos cargan el mismo archivo:</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="f14t f14d">
+<title id="f14t">Qué rompe cada script</title>
+<desc id="f14d">Pod muerto, registro con un pod inexistente, ack que nunca llega y reinicio con cientos de conexiones.</desc>
+<defs><marker id="f14a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">falla-pod</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">muere con sesiones</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#f14a)"/>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">falla-registro</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">pod fantasma</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#f14a)"/>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">falla-ack</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">sin confirmar</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#f14a)"/>
+<rect class="dg-layer" style="--c: var(--l-edge)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">falla-tormenta</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">vuelven todos</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.14.</b> Antes de cada una, escribe qué esperas ver.</figcaption>
+</figure>
+<pre data-lang="bash" data-file="scripts/lib.sh"><code># Lo común de las cuatro fallas. Se carga con: source "$(dirname "$0")/lib.sh"
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export KUBECONFIG="$PWD/cluster/kube/kubeconfig.yaml"
+
+redis_cli() { kubectl -n chat exec deploy/redis -- redis-cli "$@"; }
+psql_q()    { kubectl -n chat exec deploy/postgres -- psql -U app -d app -c "$1"; }
+pod_de()    { redis_cli GET "sess:$1" | cut -d'|' -f2; }
+pausa()     { read -rp "&gt;&gt; $1 (Enter para seguir) "; }</code></pre>
+<h3 id="comprueba-pod">Falla: el pod muere con sus sesiones</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 274" role="img" aria-labelledby="f15t f15d">
+<title id="f15t">Muerte de un pod</title>
+<desc id="f15d">chat-2 muere; Beto reconecta en chat-3 con un epoch mayor y recibe lo pendiente desde el buzón.</desc>
+<defs><marker id="f15-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="f15-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="f15-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="f15-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">Beto</text>
+<path class="dg-frame" d="M70.0 40 V264"/>
+<rect class="dg-box" x="165.5" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="227.5" y="29" text-anchor="middle" style="font-size:13.5px">chat-2</text>
+<path class="dg-frame" d="M227.5 40 V264"/>
+<rect class="dg-box" x="323.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="385.0" y="29" text-anchor="middle" style="font-size:13.5px">Redis</text>
+<path class="dg-frame" d="M385.0 40 V264"/>
+<rect class="dg-box" x="480.5" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="542.5" y="29" text-anchor="middle" style="font-size:13.5px">chat-3</text>
+<path class="dg-frame" d="M542.5 40 V264"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">PostgreSQL</text>
+<path class="dg-frame" d="M700.0 40 V264"/>
+<path d="M20 70 H750" stroke="var(--fail)" stroke-width="1.2" stroke-dasharray="6 5"/>
+<rect x="235.0" y="59" width="300" height="22" rx="3" fill="var(--paper-sunk)"/>
+<text class="dg-small" x="385.0" y="74" text-anchor="middle" style="fill:var(--fail)">chat-2 muere sin limpiar</text>
+<path class="dg-edge" d="M73.0 106 L537.5 106" marker-end="url(#f15-a)"/>
+<rect x="270.55" y="89" width="71.4" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="306.25" y="100" text-anchor="middle">reconecta</text>
+<path class="dg-edge" d="M539.5 140 L390.0 140" marker-end="url(#f15-a)"/>
+<rect x="408.25" y="123" width="111.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="463.75" y="134" text-anchor="middle">SET epoch mayor</text>
+<path class="dg-edge" d="M545.5 174 L695.0 174" marker-end="url(#f15-a)"/>
+<rect x="582.25" y="157" width="78.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="621.25" y="168" text-anchor="middle">pendientes</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M539.5 208 L75.0 208" marker-end="url(#f15-r)"/>
+<rect x="277.15" y="191" width="58.199999999999996" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="306.25" y="202" text-anchor="middle">message</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.15.</b> Lo que se pierde con el pod es la conexión y el cursor, y los dos se reconstruyen.</figcaption>
+</figure>
+<pre data-lang="bash" data-file="scripts/falla-pod.sh"><code>#!/usr/bin/env bash
+# Falla 1: muere sin aviso el pod donde está beto. Antes: abre "java scripts/Cliente.java beto".
+source "$(dirname "$0")/lib.sh"
+
+pod="$(pod_de beto)"
+echo "beto está en: $pod"
+pausa "Se va a matar ese pod sin darle tiempo a limpiar"
+kubectl -n chat delete pod "$pod" --grace-period=0 --force
+echo "registro ahora:"; redis_cli GET sess:beto; redis_cli TTL sess:beto
+pausa "Envía algo a beto desde otra terminal y mira cómo llega cuando reconecte"
+psql_q "SELECT seq, sender, body, delivered_at IS NOT NULL AS entregado FROM messages
+        WHERE recipient = 'beto' ORDER BY seq DESC LIMIT 5"</code></pre>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 1: un pod muere sin avisar</p>
+<p><b>Antes de provocarla:</b> abre también a Ana en otra terminal para mandarle algo.</p><p><b>Provócala.</b> Con <code>java scripts/Cliente.java beto</code> abierto, corre <code>bash scripts/falla-pod.sh</code>.</p><p><b>Qué tiene que pasar.</b> El cliente de Beto pierde la conexión, espera un tiempo al azar y entra a otro pod. El registro muestra el pod nuevo con un epoch mayor; si miras antes de que reconecte, todavía muestra el muerto, con hasta 30 s de TTL. Lo que le envíes llega. <b>Por qué importa.</b> Es lo normal en producción: nodos que se apagan, procesos sin memoria. Nadie ejecuta código de limpieza. </p>
+</aside>
+<h3 id="comprueba-registro">Falla: el registro miente</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="f16t f16d">
+<title id="f16t">Una entrada vieja se cura sola</title>
+<desc id="f16d">Ana escribe a Carla, el pod publica en un canal sin oyentes, borra la entrada y el mensaje espera en el buzón.</desc>
+<defs><marker id="f16a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-cache)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">sess:carla</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">0|chat-fantasma</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#f16a)"/>
+<rect class="dg-layer" style="--c: var(--l-cache)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">PUBLISH</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">devuelve 0</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#f16a)"/>
+<rect class="dg-layer" style="--c: var(--l-cache)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">borrar</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">si sigue igual</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#f16a)"/>
+<rect class="dg-layer" style="--c: var(--l-cache)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">buzón</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">espera a Carla</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.16.</b> El primer envío que la usa la elimina.</figcaption>
+</figure>
+<pre data-lang="bash" data-file="scripts/falla-registro.sh"><code>#!/usr/bin/env bash
+# Falla 2: el registro dice que carla está en un pod que no existe. Antes: carla NO debe estar conectada.
+source "$(dirname "$0")/lib.sh"
+
+redis_cli SET sess:carla "0|chat-fantasma" EX 90
+echo "registro: $(redis_cli GET sess:carla)"
+pausa "Con ana conectada, escribe en su terminal: carla: estás?"
+echo "registro después del envío: [$(redis_cli GET sess:carla)]"
+kubectl -n chat logs -l app=chat --tail=200 | grep "entrada vieja" || echo "(sin líneas todavía)"
+psql_q "SELECT seq, sender, body, delivered_at FROM messages WHERE recipient = 'carla' ORDER BY seq"</code></pre>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 2: una entrada apunta a un pod que no existe</p>
+<p><b>Provócala.</b> Con Ana conectada y Carla no, corre <code>bash scripts/falla-registro.sh</code>.</p><p><b>Qué tiene que pasar.</b> Ana recibe <code>✓ enviado</code> igual. Un pod registra <code>entrada vieja de carla borrada: chat-fantasma no escucha</code>, la clave desaparece y la fila sigue con <code>delivered_at</code> vacío. Al conectar a Carla, el mensaje llega. <b>Por qué importa.</b> El registro siempre sabe algo que dejó de ser cierto. El diseño no lo evita: hace que no cueste un mensaje. </p>
+</aside>
+<h3 id="comprueba-ack">Falla: la confirmación se pierde</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 140" role="img" aria-labelledby="f17t f17d">
+<title id="f17t">Qué ve cada lado sin ack</title>
+<desc id="f17d">El servidor ve el mensaje pendiente y lo reenvía; el cliente lo recibe repetido y lo descarta.</desc>
+<defs><marker id="f17a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="108" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="108" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">En el servidor</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">En el teléfono</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">la fila sigue sin delivered_at</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">cada 5 a 7 s se manda otra vez</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">Ana se queda en un tilde</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">muestra el mensaje una vez</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">después: «duplicado descartado»</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">al confirmar: dos tildes</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.17.</b> Repetir es la forma barata de no perder.</figcaption>
+</figure>
+<pre data-lang="bash" data-file="scripts/falla-ack.sh"><code>#!/usr/bin/env bash
+# Falla 3: el ack del destinatario nunca llega. Antes: "java scripts/Cliente.java dani --sin-ack".
+source "$(dirname "$0")/lib.sh"
+
+pausa "Con ana conectada, escribe en su terminal: dani: hola. Mira la terminal de dani unos 15 segundos"
+psql_q "SELECT seq, body, delivered_at FROM messages WHERE recipient = 'dani' ORDER BY seq"
+pausa "Cierra el cliente de dani (Ctrl+C) y ábrelo sin --sin-ack"
+psql_q "SELECT seq, body, delivered_at FROM messages WHERE recipient = 'dani' ORDER BY seq"</code></pre>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 3: el destinatario nunca confirma</p>
+<p><b>Provócala.</b> Abre <code>java scripts/Cliente.java dani --sin-ack</code> y corre <code>bash scripts/falla-ack.sh</code>.</p><p><b>Qué tiene que pasar.</b> Dani ve el mensaje y, cada 5 a 7 segundos, <code>duplicado descartado</code>. La primera consulta muestra <code>delivered_at</code> vacío. Al reabrir sin <code>--sin-ack</code>, lo recibe, confirma, la columna se llena y Ana ve el segundo tilde. <b>Por qué importa.</b> Un ack se pierde cada vez que un teléfono entra en un túnel justo después de recibir. </p>
+</aside>
+<h3 id="comprueba-tormenta">Falla: la tormenta de reconexión</h3>
+<p><code>Tormenta.java</code> abre N conexiones y vuelve a abrirlas cuando se caen. Imprime una línea por segundo.</p>
+<pre data-lang="java" data-file="scripts/Tormenta.java"><code>// Abre N conexiones y, cuando se caen, las vuelve a abrir. Cada segundo imprime cuántas están abiertas,
+// cuántos intentos hubo y cuántos se rechazaron.
+//   java scripts/Tormenta.java 900               con jitter completo
+//   java scripts/Tormenta.java 900 --sin-jitter  todas reintentan en los mismos instantes
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public class Tormenta {
+
+    static final HttpClient HTTP = HttpClient.newHttpClient();
+    static final AtomicInteger open = new AtomicInteger();
+    static final AtomicInteger attempts = new AtomicInteger();
+    static final AtomicInteger rejected = new AtomicInteger();
+    static String url = "ws://localhost:8080/ws";
+    static boolean jitter = true;
+
+    public static void main(String[] args) throws Exception {
+        int clients = Integer.parseInt(args[0]);
+        for (int i = 1; i &lt; args.length; i++) {
+            if (args[i].equals("--sin-jitter")) jitter = false;
+            if (args[i].equals("--url")) url = args[++i];
+        }
+        for (int i = 0; i &lt; clients; i++) {
+            later(i * 20L, "t" + i);                   // entrada escalonada: 50 por segundo
+        }
+        for (int second = 1; ; second++) {
+            Thread.sleep(1000);
+            System.out.printf("s=%-3d abiertas=%-4d intentos=%-4d rechazos=%d%n",
+                    second, open.get(), attempts.getAndSet(0), rejected.getAndSet(0));
+        }
+    }
+
+    static void later(long millis, String user) {
+        CompletableFuture.delayedExecutor(millis, TimeUnit.MILLISECONDS).execute(() -&gt; connect(user, 0));
+    }
+
+    static void connect(String user, int attempt) {
+        attempts.incrementAndGet();
+        HTTP.newWebSocketBuilder().buildAsync(URI.create(url + "?user=" + user), new WebSocket.Listener() {
+            boolean counted;
+
+            @Override
+            public void onOpen(WebSocket ws) {
+                counted = true;
+                open.incrementAndGet();
+                ws.request(Long.MAX_VALUE);
+            }
+
+            @Override
+            public CompletionStage&lt;?&gt; onText(WebSocket ws, CharSequence data, boolean last) {
+                // El aviso de apagado: con jitter, se va cuando el servidor le dijo; sin jitter, de inmediato.
+                String text = data.toString();
+                if (text.contains("\"reconnect\"")) {
+                    long afterMs = Long.parseLong(text.replaceAll(".*\"afterMs\":(\\d+).*", "$1"));
+                    CompletableFuture.delayedExecutor(jitter ? afterMs : 0, TimeUnit.MILLISECONDS)
+                            .execute(() -&gt; ws.sendClose(WebSocket.NORMAL_CLOSURE, "drain"));
+                }
+                return null;
+            }
+
+            @Override
+            public CompletionStage&lt;?&gt; onClose(WebSocket ws, int status, String reason) {
+                lost();
+                return null;
+            }
+
+            @Override
+            public void onError(WebSocket ws, Throwable error) {
+                lost();
+            }
+
+            private void lost() {
+                if (counted) {
+                    counted = false;
+                    open.decrementAndGet();
+                    retry(user, 0);
+                }
+            }
+        }).whenComplete((ws, error) -&gt; {
+            if (error != null) {
+                rejected.incrementAndGet();
+                retry(user, attempt + 1);
+            }
+        });
+    }
+
+    /** El tope se duplica: 1 s, 2 s, 4 s... hasta 30 s. Con jitter, la espera es al azar entre 0 y el tope. */
+    static void retry(String user, int attempt) {
+        long cap = Math.min(30_000, 1000L &lt;&lt; Math.min(attempt, 10));
+        long wait = jitter ? ThreadLocalRandom.current().nextLong(cap) : cap;
+        CompletableFuture.delayedExecutor(wait, TimeUnit.MILLISECONDS).execute(() -&gt; connect(user, attempt));
+    }
+}</code></pre>
+<pre data-lang="bash" data-file="scripts/falla-tormenta.sh"><code>#!/usr/bin/env bash
+# Falla 4: un reinicio con muchas conexiones abiertas.
+# Antes: en otra terminal, "java scripts/Tormenta.java 900" (y después repite con --sin-jitter).
+source "$(dirname "$0")/lib.sh"
+
+pausa "Cuando diga abiertas=900, se hace un despliegue"
+kubectl -n chat rollout restart deploy/chat
+kubectl -n chat rollout status deploy/chat --timeout=300s
+pausa "Ahora sin apagado ordenado: se borran todos los pods a la vez"
+kubectl -n chat delete pod -l app=chat --grace-period=0 --force
+kubectl -n chat rollout status deploy/chat --timeout=300s</code></pre>
+<p>La cuenta, antes de correrla (con los pods ya listos; mientras arrancan, los intentos fallan y el tope crece, así que los tiempos son un mínimo). Cada pod admite 50 conexiones nuevas por segundo con una ráfaga de 50, así que tres pods admiten 150. Con 900 clientes repartidos parejo (un supuesto: Traefik no lo garantiza):</p>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Situación</th><th>Intentos que llegan</th><th>Contra 150 por segundo</th></tr></thead>
+<tbody>
+<tr><td>Despliegue ordenado: cada pod reparte sus ~300 en 10 s</td><td>~30 por segundo, un pod a la vez</td><td>Sobra cupo.</td></tr>
+<tr><td>Borrado forzado, sin jitter</td><td>Los 900 en el mismo instante, y otra vez 2, 4, 8, 16 y 30 s después</td><td>Entran como mucho ~150 por oleada: 6 oleadas, en los segundos 1, 3, 7, 15, 31 y 61.</td></tr>
+<tr><td>Borrado forzado, con jitter</td><td>Cada cliente elige un momento al azar entre 0 y el tope, que se duplica</td><td>La primera oleada (tope de 1 s) también supera el cupo; las siguientes quedan cada vez más repartidas.</td></tr>
+</tbody>
+</table>
+</div>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 160" role="img" aria-labelledby="f18t f18d">
+<title id="f18t">La forma de la carga</title>
+<desc id="f18d">Sin jitter los intentos llegan en oleadas; con jitter llegan repartidos.</desc>
+<defs><marker id="f18a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="128" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="128" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">--sin-jitter (esperado)</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">con jitter (esperado)</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">un pico de intentos</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">segundos en cero</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">otro pico, menor</text>
+<text class="dg-small" x="32" y="126" text-anchor="start">más segundos en cero</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">intentos repartidos</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">en todos los segundos</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">bajo el cupo de admisión</text>
+<text class="dg-small" x="405" y="126" text-anchor="start">sin oleadas</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.18.</b> Es el dibujo cualitativo. Los números de tu corrida salen de la columna intentos.</figcaption>
+</figure>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 4: reiniciar con cientos de conexiones</p>
+<p><b>Provócala.</b> En una terminal, <code>java scripts/Tormenta.java 900</code>; en otra, <code>bash scripts/falla-tormenta.sh</code>. Repite con <code>--sin-jitter</code>.</p><p><b>Qué tiene que pasar.</b> En el despliegue, <code>abiertas</code> baja poco y vuelve, porque los pods se vacían de a uno. En el borrado forzado cae a 0. Sin jitter, <code>intentos</code> aparece en picos separados por segundos en cero y <code>rechazos</code> sube en cada pico; con jitter, se reparte. Anota cuántos segundos tarda cada corrida en volver a 900. <b>Por qué importa.</b> La causa se arregla (los pods vuelven) y el daño sigue por los reintentos sincronizados: <a href="../modules/m29-whatsapp.html#tormenta">la falla metaestable de M29</a>. </p>
+</aside>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Corrida</th><th>Segundos hasta 900</th><th>Pico de intentos</th><th>Rechazos totales</th></tr></thead>
+<tbody><tr><td>Despliegue</td><td></td><td></td><td></td></tr><tr><td>Forzado con jitter</td><td></td><td></td><td></td></tr><tr><td>Forzado sin jitter</td><td></td><td></td><td></td></tr></tbody>
+</table>
+</div>
+<h2 id="hilos">La versión con hilos</h2>
+<p>A una misma conexión le escriben a la vez el hilo que atiende sus frames, el que escucha Redis y el del reenvío. <code>WebSocketSession.sendMessage</code> no admite dos llamadas simultáneas: con Tomcat, la segunda puede fallar con <code>IllegalStateException</code>. El paso 3 lo resuelve con un lock por conexión. Funciona, y tiene un costo: si Beto lee lento, el <code>send</code> se queda escribiendo con el lock tomado, y todo el que quiera escribirle espera, incluido el hilo de Ana que acaba de mandar el mensaje y el que escucha Redis para <b>todo el pod</b>.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 160" role="img" aria-labelledby="f19t f19d">
+<title id="f19t">Lock contra un escritor por sesión</title>
+<desc id="f19d">Con lock, los hilos hacen fila detrás de una escritura lenta. Con cola y un escritor, dejan la tarea y siguen.</desc>
+<defs><marker id="f19a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="128" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="128" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">Con lock (paso 3)</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Con un hilo escritor</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">hilo de Redis: espera el lock</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">hilo de Ana: espera el lock</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">reenvío: espera el lock</text>
+<text class="dg-small" x="32" y="126" text-anchor="start">escritura lenta: tiene el lock</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">hilo de Redis: encola y sigue</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">hilo de Ana: encola y sigue</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">reenvío: encola y sigue</text>
+<text class="dg-small" x="405" y="126" text-anchor="start">escritor de Beto: es el único que espera</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.19.</b> Un cliente lento solo debe poder frenarse a sí mismo.</figcaption>
+</figure>
+<p>La versión con hilos da a cada conexión una cola acotada y un hilo virtual que la consume. Es el único que toca el socket y el cursor, así que no hace falta lock. Cambian dos archivos; el resto del proyecto queda igual.</p>
+<pre data-lang="java" data-file="src/main/java/lab/chat/session/ClientSession.java"><code>package lab.chat.session;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongFunction;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+
+import tools.jackson.databind.json.JsonMapper;
+
+import lab.chat.protocol.ServerFrames.Message;
+
+/**
+ * La misma conexión, con un solo escritor: un hilo virtual que toma tareas de una cola acotada.
+ * Quien quiere escribir deja la tarea y sigue. Un cliente lento solo frena a su propio hilo.
+ */
+public class ClientSession {
+
+    private static final Logger log = LoggerFactory.getLogger(ClientSession.class);
+    private static final int QUEUE = 1000;
+
+    private final String user;
+    private final long epoch;
+    private final WebSocketSession socket;
+    private final JsonMapper json;
+    private final LongFunction&lt;List&lt;Message&gt;&gt; pendingAfter;
+    private final BlockingQueue&lt;Runnable&gt; tasks = new ArrayBlockingQueue&lt;&gt;(QUEUE);
+    /** Mil avisos seguidos son un solo drain: basta con que haya uno en la cola. */
+    private final AtomicBoolean drainQueued = new AtomicBoolean();
+    private final Thread writer;
+    private volatile boolean closed;
+
+    /** Solo los toca el hilo escritor: no necesitan lock. */
+    private long cursor;
+    private long lastDeliveryNanos = System.nanoTime();
+
+    public ClientSession(String user, long epoch, WebSocketSession socket, JsonMapper json,
+            LongFunction&lt;List&lt;Message&gt;&gt; pendingAfter) {
+        this.user = user;
+        this.epoch = epoch;
+        this.socket = socket;
+        this.json = json;
+        this.pendingAfter = pendingAfter;
+        this.writer = Thread.ofVirtual().name("ws-" + user).start(this::run);
+    }
+
+    public String user() {
+        return user;
+    }
+
+    public long epoch() {
+        return epoch;
+    }
+
+    public String socketId() {
+        return socket.getId();
+    }
+
+    public void send(Object frame) {
+        enqueue(() -&gt; write(frame));
+    }
+
+    public void drain() {
+        if (drainQueued.compareAndSet(false, true)) {
+            enqueue(() -&gt; {
+                drainQueued.set(false);
+                drainNow();
+            });
+        }
+    }
+
+    public void redeliverIfQuiet(Duration quiet) {
+        enqueue(() -&gt; {
+            if (System.nanoTime() - lastDeliveryNanos &gt;= quiet.toNanos()) {
+                cursor = 0;
+                drainNow();
+            }
+        });
+    }
+
+    public void close(CloseStatus status) {
+        closed = true;
+        writer.interrupt();
+        try {
+            socket.close(status);
+        } catch (IOException e) {
+            log.debug("al cerrar {}: {}", user, e.toString());
+        }
+    }
+
+    /** Cola llena: el cliente no lee al ritmo que se le escribe. Se corta y el buzón conserva lo suyo. */
+    private void enqueue(Runnable task) {
+        if (!closed &amp;&amp; !tasks.offer(task)) {
+            log.warn("{} no lee: se cierra su conexión", user);
+            close(CloseStatus.SESSION_NOT_RELIABLE);
+        }
+    }
+
+    private void run() {
+        while (!closed) {
+            try {
+                tasks.take().run();
+            } catch (InterruptedException e) {
+                return;
+            } catch (RuntimeException e) {
+                // Por ejemplo, la base caída al hacer drain: la tarea se pierde y el hilo sigue.
+                log.warn("tarea de {} falló: {}", user, e.toString());
+            }
+        }
+    }
+
+    private void drainNow() {
+        for (List&lt;Message&gt; batch = pendingAfter.apply(cursor); !batch.isEmpty(); batch = pendingAfter.apply(cursor)) {
+            for (Message message : batch) {
+                if (!write(message)) {
+                    return;
+                }
+                cursor = message.seq();
+                lastDeliveryNanos = System.nanoTime();
+            }
+        }
+    }
+
+    private boolean write(Object frame) {
+        if (closed || !socket.isOpen()) {
+            return false;
+        }
+        try {
+            socket.sendMessage(new TextMessage(json.writeValueAsString(frame)));
+            return true;
+        } catch (IOException | IllegalStateException e) {
+            log.warn("no se pudo escribir a {}: {}", user, e.toString());
+            close(CloseStatus.SERVER_ERROR);
+            return false;
+        }
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/chat/session/LocalSessions.java"><code>package lab.chat.session;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.springframework.stereotype.Component;
+import org.springframework.web.socket.CloseStatus;
+
+/** Igual que antes, y además detiene el hilo escritor de la conexión que sale del mapa. */
+@Component
+public class LocalSessions {
+
+    private final ConcurrentHashMap&lt;String, ClientSession&gt; byUser = new ConcurrentHashMap&lt;&gt;();
+
+    public Optional&lt;ClientSession&gt; put(ClientSession session) {
+        return Optional.ofNullable(byUser.put(session.user(), session));
+    }
+
+    public Optional&lt;ClientSession&gt; get(String user) {
+        return Optional.ofNullable(byUser.get(user));
+    }
+
+    public void remove(ClientSession session) {
+        byUser.remove(session.user(), session);
+        session.close(CloseStatus.NORMAL);
+    }
+
+    public Collection&lt;ClientSession&gt; all() {
+        return List.copyOf(byUser.values());
+    }
+}</code></pre>
+<p>Tres detalles que importan:</p>
+<ul>
+<li><b>La cola es acotada</b> (1 000). Sin tope, un cliente que no lee acumula tareas hasta agotar la memoria del pod. Al llenarse se cierra su conexión, y no se pierde nada: sigue en el buzón.</li>
+<li><b><code>drainQueued</code></b> junta los avisos. Mil mensajes para Beto no son mil consultas en fila.</li>
+<li><b>El hilo se detiene</b> cuando la conexión sale del mapa. Sin eso, cada reconexión dejaría un hilo bloqueado en <code>take()</code> para siempre.</li>
+</ul>
+<h3 id="hilos-pruebas">Provocar las fallas de concurrencia</h3>
+<p><code>ConcurrencyTest</code> (arriba) vale para las dos versiones: suelta 40 hilos con un <code>CountDownLatch</code> sobre una conexión falsa que detecta escrituras superpuestas, y 50 emisores sobre el mismo buzón. Quita el lock de <code>send</code> y de <code>drain</code> en la versión tradicional y corre la tercera prueba: la carrera puede aparecer como escrituras superpuestas o mensajes repetidos. La prueba siguiente solo pasa con hilos; agrégala como <code>src/test/java/lab/chat/SlowClientTest.java</code>.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 240" role="img" aria-labelledby="f20t f20d">
+<title id="f20t">La prueba del cliente lento</title>
+<desc id="f20d">La escritura no termina nunca; 1500 llamadas a send vuelven igual y, al llenarse la cola, la conexión se cierra.</desc>
+<defs><marker id="f20-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="f20-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="f20-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="f20-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">La prueba</text>
+<path class="dg-frame" d="M70.0 40 V230"/>
+<rect class="dg-box" x="323.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="385.0" y="29" text-anchor="middle" style="font-size:13.5px">ClientSession</text>
+<path class="dg-frame" d="M385.0 40 V230"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">socket falso</text>
+<path class="dg-frame" d="M700.0 40 V230"/>
+<path class="dg-edge" d="M73.0 72 L380.0 72" marker-end="url(#f20-a)"/>
+<rect x="185.2" y="55" width="84.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="66" text-anchor="middle">send x 1500</text>
+<path class="dg-edge" d="M388.0 106 L695.0 106" marker-end="url(#f20-a)"/>
+<rect x="467.2" y="89" width="150.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="100" text-anchor="middle">sendMessage (colgado)</text>
+<rect x="395.0" y="126" width="146" height="24" rx="3" fill="var(--paper-3)" stroke="var(--rule-strong)"/>
+<text class="dg-tiny" x="405.0" y="142">cola llena en 1000</text>
+<path class="dg-edge" style="stroke:var(--fail)" d="M388.0 174 L695.0 174" marker-end="url(#f20-f)"/>
+<rect x="520.0" y="157" width="45.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="168" text-anchor="middle">close</text>
+</svg>
+</div>
+<figcaption><b>Figura A23.20.</b> Con un timeout de 5 s: si send bloquea, la prueba falla en lugar de colgarse.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/test/java/lab/chat/SlowClientTest.java"><code>package lab.chat;
+
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+
+import org.junit.jupiter.api.Test;
+
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.WebSocketSession;
+
+import tools.jackson.databind.json.JsonMapper;
+
+import lab.chat.protocol.ServerFrames;
+import lab.chat.session.ClientSession;
+
+/** Solo vale para la versión con hilos: con el lock, send() se quedaría esperando al cliente lento. */
+class SlowClientTest {
+
+    @Test
+    void a_client_that_does_not_read_blocks_nobody_and_is_dropped() throws Exception {
+        var release = new CountDownLatch(1);
+        var socket = mock(WebSocketSession.class);
+        when(socket.isOpen()).thenReturn(true);
+        doAnswer(call -&gt; {
+            release.await();                                  // la escritura no termina
+            return null;
+        }).when(socket).sendMessage(any());
+        var session = new ClientSession("lento", 1, socket, JsonMapper.builder().build(), after -&gt; List.of());
+
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -&gt; {
+            for (int i = 0; i &lt; 1500; i++) {
+                session.send(new ServerFrames.Welcome("x"));
+            }
+        });
+
+        verify(socket, timeout(5000).atLeastOnce()).close(CloseStatus.SESSION_NOT_RELIABLE);
+        release.countDown();
+    }
+}</code></pre>
+<aside class="callout callout--try">
+  <p class="callout-label">Pruébalo ahora</p>
+<pre data-lang="bash"><code>mvn verify</code></pre>
+  <p>Con los dos archivos cambiados y la prueba nueva, son 12 pruebas sin fallas.</p>
+</aside>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th></th><th>Lock por conexión</th><th>Hilo escritor por conexión</th></tr></thead>
+<tbody>
+<tr><td>Quién espera a un cliente lento</td><td>Todo el que le escribe</td><td>Solo su hilo</td></tr>
+<tr><td>Orden de salida</td><td>El del que gana el lock</td><td>El de la cola</td></tr>
+<tr><td>Errores de envío</td><td>Se ven en quien llama</td><td>Solo en el log: quien encola no se entera</td></tr>
+<tr><td>Memoria por conexión</td><td>Un lock</td><td>Un hilo virtual y una cola de hasta 1 000 tareas</td></tr>
+<tr><td>Cuándo alcanza</td><td>Pocos usuarios, clientes en una red buena</td><td>Cuando hay clientes lentos</td></tr>
+</tbody>
+</table>
+</div>
+<p>Spring trae <code>ConcurrentWebSocketSessionDecorator</code>, que pone un buffer y un límite de tiempo de envío delante de la conexión. Aquí se escribe a mano para ver dónde está la cola y qué pasa cuando se llena.</p>
+<aside class="callout callout--tradeoff">
+<p class="callout-label">Lo que este laboratorio no hace</p>
+<p>No autentica (el nombre va en la URL), admite una conexión por persona y no por dispositivo, no borra los mensajes entregados (M29 sí), no pide control de flujo por ventanas al descargar el buzón, y tiene una sola réplica de PostgreSQL y de Redis. El texto viaja sin cifrado de extremo a extremo ni TLS.</p>
+</aside>
+<h2 id="repositorio">Tu repositorio</h2>
+<div class="pj-repo" data-repo="a23">
+<p class="pj-repo-head">Sube el proyecto a un repositorio propio, por ejemplo <code>a23-whatsapp</code>, y pega aquí el enlace.</p>
+<ul class="pj-checks">
+<li data-check="verify">Las once pruebas pasan con <code>mvn verify</code>.</li>
+<li data-check="local">Con dos procesos locales, un mensaje cruzó de uno a otro y viste los tres estados.</li>
+<li data-check="k3s">Desplegaste tres pods en k3s y chateaste a través de Traefik.</li>
+<li data-check="pod">Mataste el pod de Beto y el mensaje llegó igual.</li>
+<li data-check="registro">Viste borrarse una entrada de un pod que no existe.</li>
+<li data-check="ack">Sin ack viste los reenvíos y el descarte; con ack, el segundo tilde.</li>
+<li data-check="tormenta">Comparaste las tres corridas de la tormenta y llenaste la tabla.</li>
+<li data-check="hilos">Las doce pruebas pasan con la versión con hilos.</li>
+</ul>
+</div>
+<h2 id="conectar">Cómo conectar</h2>
+<ul class="pj-connect">
+<li>
+<p class="pj-connect-title">Con <a href="a07-kubernetes.html">A07, Kubernetes</a></p>
+<p>El clúster es el mismo k3s con más nodos. Lleva los tres pods a nodos distintos y apaga un nodo entero: es la falla 1 con un tercio de las conexiones.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con <a href="a09-colas.html">A09, colas</a></p>
+<p>Para una notificación push, quien no está conectado necesita un trabajo en una cola: la outbox de A09 lo publica en el mismo commit que el mensaje. El cliente que descarta repetidos es el consumidor idempotente de allí.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con <a href="a12-sesiones.html">A12, sesiones</a></p>
+<p>Reemplaza <code>?user=</code> por la cookie de sesión: el interceptor de admisión lee quién es antes del upgrade y comprueba el <code>Origin</code>.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con <a href="a14-observabilidad.html">A14, observabilidad</a></p>
+<p>Las cuatro señales que faltan: conexiones abiertas por pod, handshakes por segundo, rechazos por admisión y la edad del mensaje pendiente más viejo.</p>
+</li>
+</ul>
+
+    </article>
+
+    <nav class="pager content" data-project-pager aria-label="Proyecto anterior y siguiente"></nav>
+  </main>
+
+  <aside class="toc" data-toc-host aria-label="En esta página"></aside>
+</div>
+
+<script src="../assets/js/core/sd.js"></script>
+<script src="../assets/js/data/course.data.js"></script>
+<script src="../assets/js/data/glossary.data.js"></script>
+<script src="../assets/js/data/projects.data.js"></script>
+<script src="../assets/js/data/projects/a23.data.js"></script>
+<script src="../assets/js/core/progress.js"></script>
+<script src="../assets/js/core/nav.js"></script>
+<script src="../assets/js/core/glossary.js"></script>
+<script src="../assets/js/core/quiz.js"></script>
+<script src="../assets/js/core/exercise.js"></script>
+<script src="../assets/js/pages/project-state.js"></script>
+<script src="../assets/js/pages/project-guide.js"></script>
+</body>
+</html>
