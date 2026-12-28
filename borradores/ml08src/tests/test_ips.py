@@ -31,13 +31,12 @@ def test_propension_cero_es_un_error():
 
 
 def test_lo_popular_suaviza_los_items_con_pocas_vistas():
-    r = Registro(np.array([0] * 10 + [1]), np.ones(11, dtype=int),
-                 np.array([1.0] * 5 + [0] * 5 + [1]), np.full(11, 0.5))
-    assert politicas.mas_popular(r, suavizado=0) == 1    # 1/1 gana a 5/10
-    r2 = Registro(r.item, r.posicion,
-                  np.array([1.0] * 9 + [0] + [1]), r.propension)
-    assert politicas.mas_popular(r2, suavizado=0) == 1
-    assert politicas.mas_popular(r2, suavizado=100) in (0, 1)
+    # ítem 0: 80 de 100; ítem 1: 1 de 1; ítem 2: 0 de 100. Media = 81 / 201
+    item = np.array([0] * 100 + [1] + [2] * 100)
+    clic = np.array([1.0] * 80 + [0] * 20 + [1] + [0] * 100)
+    r = Registro(item, np.ones(201, dtype=int), clic, np.full(201, 0.5))
+    assert politicas.mas_popular(r, suavizado=0) == 1     # 1.00 contra 0.80
+    assert politicas.mas_popular(r, suavizado=10) == 0    # 0.76 contra 0.46
 
 
 def test_leer_ordena_por_tiempo_y_avisa_si_falta_una_columna(tmp_path):
