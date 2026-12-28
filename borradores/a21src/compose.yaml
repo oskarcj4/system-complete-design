@@ -1,0 +1,103 @@
+# A21: un chat propio con un modelo chico. Solo Nginx publica un puerto, y solo en 127.0.0.1.
+name: a21-chat
+
+services:
+  postgres:
+    image: postgres:18.7
+    environment:
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?falta en .env}
+      POSTGRES_DB: chat
+      CHAT_APP_PASSWORD: ${CHAT_APP_PASSWORD:?falta en .env}
+    volumes:
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+      - pg-datos:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U chat -d chat"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.2-p0
+    environment:
+      DB_HOST: postgres
+      DB_NAME: chat
+      DB_USER: chat_app
+      DB_PASSWORD: ${CHAT_APP_PASSWORD:?falta en .env}
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      DEFAULT_POOL_SIZE: "4"
+      MAX_CLIENT_CONN: "100"
+      MAX_PREPARED_STATEMENTS: "200"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  ollama:
+    image: ollama/ollama:0.40.26
+    environment:
+      # Dos generaciones a la vez: la de la persona y una de fondo (título o resumen).
+      OLLAMA_NUM_PARALLEL: "2"
+      OLLAMA_KEEP_ALIVE: 10m
+    volumes:
+      - ollama-modelos:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  chat:
+    build: ./chat
+    environment:
+      DB_APP_PASSWORD: ${CHAT_APP_PASSWORD:?falta en .env}
+      DB_OWNER_PASSWORD: ${POSTGRES_PASSWORD:?falta en .env}
+      CHAT_MODEL: ${CHAT_MODEL:-qwen2.5:0.5b}
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    healthcheck:
+      # La imagen de Java no trae curl: bash abre el puerto TCP y eso basta.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  gateway:
+    build: ./gateway
+    depends_on:
+      chat:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  nginx:
+    image: nginx:1.30.9-alpine
+    ports:
+      - "127.0.0.1:8021:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./web:/usr/share/nginx/html:ro
+    depends_on:
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pg-datos:
+  ollama-modelos:
