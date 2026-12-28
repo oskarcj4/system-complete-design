@@ -261,7 +261,7 @@ add(W('python', 'personas/reglas.py', 'Decide qué candidatos se pueden mostrar 
        ('    def leer(self', [('def leer', 'Devuelve copias: quien lee no puede cambiar el almacén.'), ('def reservar', 'Lo ya mostrado hoy no vuelve a contar; lo nuevo entra mientras haya cupo.')]),
        ('class RedisReglas', [('def _par', 'Las dos direcciones en una transacción: o quedan las dos, o ninguna.')]),
        ('def rechazar', [('def rechazar', 'Igual que bloquear, con otro prefijo.')]),
-       ('def reservar', [('llave = f"mostrados', 'Una clave por persona y por día.'), ('tubo.expire', 'Vence sola a los dos días.')])]))
+       ('def reservar', [('llave = f"mostrados', 'Una clave por persona y por día. El día se pregunta en cada reserva: si se guardara al arrancar, el cupo no se renovaría mientras la API siga viva.'), ('tubo.expire', 'Vence sola a los dos días.')])]))
 add(predict('ml06-p-reglas'))
 add(try_('uv run pytest tests/test_reglas.py -q', '<code>5 passed</code>, sin Docker.'))
 add(errs([('assert [2, 3] == [3]', 'el bloqueo se guardó en una sola dirección en la versión que tocaste.'), ('assert [3, 4] == [4]', '<code>explicar</code> no está restando los privados.')]))

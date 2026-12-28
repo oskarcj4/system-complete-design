@@ -38,7 +38,7 @@ def bloqueo():
     r = listas.conectar()
     with cargar.conectar() as driver:
         s = servicio.Servicio(servicio.FuenteNeo4j(driver),
-                              reglas.RedisReglas(r, f"falla-{date.today()}"))
+                              reglas.RedisReglas(r, lambda: f"falla-{date.today()}"))
         ana = 0
         luis = s.sugerencias(ana, 1, "adamic_adar")[0]["id"]
         for llave in (f"bloqueo:{ana}", f"bloqueo:{luis}"):

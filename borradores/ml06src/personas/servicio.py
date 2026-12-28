@@ -48,5 +48,5 @@ class FuenteNeo4j:
 
 
 def real() -> Servicio:
-    almacen = reglas.RedisReglas(listas.conectar(), date.today().isoformat())
+    almacen = reglas.RedisReglas(listas.conectar(), lambda: date.today().isoformat())
     return Servicio(FuenteNeo4j(cargar.conectar()), almacen)

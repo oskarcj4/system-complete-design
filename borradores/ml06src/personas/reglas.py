@@ -67,7 +67,7 @@ class MemoriaReglas:
 class RedisReglas:
     """El mismo contrato sobre Redis: conjuntos y una transacción por escritura."""
 
-    def __init__(self, r, dia: str):
+    def __init__(self, r, dia):   # dia es una función: el servicio vive más de un día
         self.r = r
         self.dia = dia
 
@@ -95,7 +95,7 @@ class RedisReglas:
         return Reglas({int(x) for x in b}, {int(x) for x in z}, {int(x) for x in p})
 
     def reservar(self, persona: int, ids: list[int], maximo: int) -> list[int]:
-        llave = f"mostrados:{persona}:{self.dia}"
+        llave = f"mostrados:{persona}:{self.dia()}"
         ya = {int(x) for x in self.r.smembers(llave)}
         salen, nuevos = [], []
         for i in ids:
