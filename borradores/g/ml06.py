@@ -1,4 +1,5 @@
 """Genera proyectos/ml06-neo4j.html. Se corre desde cualquier carpeta."""
+import re
 import sys
 from pathlib import Path
 
@@ -68,7 +69,15 @@ def W(lang, path, que, quien, entra, sale, where, pseudo, plan):
 for parte in ('ml06_1.py', 'ml06_2.py', 'ml06_3.py'):
     exec((HERE / parte).read_text(encoding='utf-8'))
 
-body = ''.join(P)
+def sin_enlace(html):
+    """Aquí "plugin" y "Normalizar" tienen otro sentido que en el glosario: se marcan para no enlazarlos."""
+    trozos = re.split(r'(<pre[\s\S]*?</pre>|<svg[\s\S]*?</svg>|<[^>]+>)', html)
+    for i in range(0, len(trozos), 2):
+        trozos[i] = re.sub(r'\b(plugin|Normalizar)\b', r'<span class="no-autolink">\1</span>', trozos[i])
+    return ''.join(trozos)
+
+
+body = sin_enlace(''.join(P))
 check_ids(body)
 sys.exit(build({
     "id": "ml06", "num": "ML06", "file": "ml06-neo4j.html",
