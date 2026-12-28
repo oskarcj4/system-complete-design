@@ -36,14 +36,20 @@ public class Worker implements SmartLifecycle {
     }
 
     private void loop() {
+        // Al arrancar y después de un error: si Redis perdió sus datos, el grupo ya no está.
+        boolean needGroup = true;
         while (running) {
             try {
                 beat();
-                consumer.ensureGroup();
+                if (needGroup) {
+                    consumer.ensureGroup();
+                    needGroup = false;
+                }
                 relay.relayOnce();
                 consumer.reapOnce();
                 consumer.pollOnce();
             } catch (RuntimeException e) {
+                needGroup = true;
                 log.warn("Vuelta fallida ({}); pruebo en 1 s", e.getMessage());
                 try {
                     Thread.sleep(1000);
