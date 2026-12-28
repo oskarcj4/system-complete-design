@@ -25,7 +25,8 @@ export default {
     if (url.pathname.startsWith('/admin/')) return new Response('No existe', { status: 404 });
     if (url.pathname.startsWith('/privado/')) {
       // Lo de una persona no pasa por la caché: va y vuelve con sus cabeceras.
-      const respuesta = new Response(...await reenviar(request, url, env));
+      const directa = await fetch(new Request(new URL(url.pathname + url.search, env.ORIGEN), request));
+      const respuesta = new Response(directa.body, directa);
       respuesta.headers.set('X-Worker-Cache', 'BYPASS');
       return respuesta;
     }
@@ -33,8 +34,3 @@ export default {
     return servir(request, url, env, ctx);
   }
 };
-
-async function reenviar(request, url, env) {
-  const r = await fetch(new Request(new URL(url.pathname + url.search, env.ORIGEN), request));
-  return [r.body, r];
-}
