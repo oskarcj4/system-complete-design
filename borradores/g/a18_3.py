@@ -2,7 +2,7 @@
 from a18_comun import *  # noqa: F401,F403
 
 POST = "curl -s -X POST localhost:8080/api/cobros -H 'Content-Type: application/json' -d '{\"periodo\":\"2027-01\"}'"
-CERO = 'Antes: <code>docker compose down -v &amp;&amp; docker compose up -d</code>.'
+CERO = '<code>docker compose down -v &amp;&amp; docker compose up -d</code>.'
 
 
 def pre(cmd):
@@ -123,7 +123,7 @@ def comprueba():
                  + pre("bash scripts/reprocesar.sh\nsleep 10\ncurl -s localhost:8080/api/informe\n\nsource scripts/lib.sh\ndocker compose stop worker\nkafka kafka-consumer-groups.sh --group cobranza --topic cobros --reset-offsets --to-earliest --execute\ndocker compose start worker\nsleep 10\ncurl -s localhost:8080/api/informe\ndocker compose logs worker | grep -c DUPLICATE"),
                  'Los reportes vuelven a 30 eventos de 2027-01 desde una tabla vacía. Al retroceder la cobranza, todos los mensajes llegan otra vez, se cuentan como <code>DUPLICATE</code> y los cobros siguen en 30. Con <code>--to-datetime 2027-01-01T00:00:00.000</code> se retrocede a un momento en lugar de al principio.',
                  'Reprocesar es la razón para usar un log. Solo es seguro si cada consumidor aguanta repetidos.',
-                 'No queda nada por deshacer.', 'Pide la tanda una vez sobre una base limpia: ' + pre('docker compose down -v && docker compose up -d\n' + POST))
+                 'No queda nada por deshacer.', 'Parte de una base limpia, como en las fallas anteriores, y pide una vez la tanda de 2027-01 como en el paso 8.')
     out += fig(18, pasos(18, 'Reconstruir una proyección', 'Detener, mover el offset, borrar tabla y marcas, arrancar.',
                          [('detener', 'sin miembros'), ('offset a 0', 'reset-offsets'), ('borrar', 'tabla y marcas'), ('arrancar', 'lee todo')], 'service'),
                'Las marcas se borran junto con la tabla: si quedan, el grupo cree que ya contó todo.')

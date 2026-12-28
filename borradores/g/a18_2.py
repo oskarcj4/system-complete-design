@@ -273,6 +273,14 @@ bash scripts/grupo.sh''')
              '29&#8239;700 centavos (30 × 990), con 30 eventos de 2027-01 en <code>reportes</code>. Si el informe '
              'muestra menos, todavía están procesando: repítelo. <code>grupo.sh</code> lista las 6 particiones con '
              '<code>LAG</code> en 0, y la suma de la columna <code>LOG-END-OFFSET</code> es 30.')
+    out += fig('9b', lib.flow('a18f22', 'El camino de una tanda', 'La api publica 30 eventos, las 6 particiones los '
+                              'guardan, el grupo cobranza confirma sus offsets y el informe muestra el total.',
+                              [('POST /api/cobros', '30 publicados'), ('6 particiones', 'suman 30'),
+                               ('cobranza', 'lag 0'), ('informe', '29 700 centavos')], 'queue'),
+               'Los cuatro lugares donde mirar antes de provocar nada.')
+    out += why('Comprobar primero el camino feliz, con el informe y el lag.',
+               'Empezar por las fallas, sin saber cómo se ve el sistema sano.',
+               'Un puerto ocupado (8080, 9092, 5436 o 6435) impide arrancar ese servicio: mira <code>docker compose ps</code>.')
     return out
 
 
