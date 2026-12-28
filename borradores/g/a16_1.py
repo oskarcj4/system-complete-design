@@ -36,7 +36,7 @@ def parte():
             flecha(f, 'M352 112 L606 204', 'buscar', 480, 148),
             flecha(f, 'M275 134 V192', 'mismo proceso', 322, 168),
             flecha(f, 'M352 232 H606', 'bulk con versión externa', 480, 224),
-            flecha(f, 'M330 196 L470 72', 'lee la outbox', 372, 140, True),
+            flecha(f, 'M350 208 L470 72', 'lee la outbox', 438, 184, True),
         ]
     a(fig(dibujo(282, 'Las piezas del buscador',
                  'Tú llamas a la api. La api escribe y busca en PostgreSQL por PgBouncer, y busca en Elasticsearch a través del alias recetas. El relay, que corre dentro de la api, lee la outbox de PostgreSQL y envía las recetas a Elasticsearch con un bulk y la versión externa.', arq),
@@ -120,7 +120,7 @@ a16-busqueda/
     a(codigo('shell', '''
 cp .env.example .env
 for v in DB_OWNER_PASSWORD DB_APP_PASSWORD ELASTIC_PASSWORD ADMIN_TOKEN; do echo "$v=$(openssl rand -hex 16)"; done'''))
-    a('<p>Pega las cuatro líneas en <code>.env</code> en lugar de las de ejemplo.</p>\n')
+    a('<p>Pega las cuatro líneas en <code>.env</code> en lugar de las de ejemplo. Si falta <code>.env</code>, el compose usa <code>solo-local</code> como contraseña: sirve para que arranque en tu máquina y en ningún otro sitio. Los scripts sí necesitan el archivo.</p>\n')
     a(archivo('db/init/10-roles.sh', 'shell'))
     a(archivo('.gitignore', 'shell'))
     a(archivo('.gitattributes', 'shell'))

@@ -17,8 +17,8 @@ def parte():
 
     def gin(f):
         p = [lib.text(20, 20, 'La fila', 'dg-group'),
-             caja(20, 30, 230, 66, 'receta 7', ['"Sopa de limón"', 'ingredientes: limones, caldo'], 'db'),
-             flecha(f, 'M252 63 H300', 'to_tsvector', 276, 55),
+             caja(20, 30, 204, 66, 'receta 7', ['"Sopa de limón"', 'ingredientes: limones, caldo'], 'db'),
+             flecha(f, 'M226 63 H300', 'to_tsvector', 263, 55),
              caja(304, 30, 200, 66, 'busqueda (tsvector)', ["'caldo':5B 'limon':3A,4B", "'sop':1A"], 'service'),
              lib.text(554, 20, 'El índice GIN', 'dg-group')]
         for i, (t, ids) in enumerate([('caldo', '7, 31, 80'), ('limon', '7, 12'), ('sop', '7, 44, 51')]):
@@ -35,10 +35,10 @@ def parte():
           f'El GIN es un índice invertido: de palabra a filas. Los tipos de índice están en <a href="../modules/m05-bases-de-datos.html#indices-tipos">M05</a>.'))
 
     def trg(f):
-        p = [lib.text(20, 20, 'Trigramas: trozos de 3 caracteres de cada palabra', 'dg-group')]
+        p = [lib.text(20, 20, 'Trigramas: trozos de 3 caracteres (· es el espacio de relleno)', 'dg-group')]
         for fila, (pal, trs, y) in enumerate([
-                ('zanahoria', ['␠␠z', '␠za', 'zan', 'ana', 'nah', 'aho', 'hor', 'ori', 'ria', 'ia␠'], 40),
-                ('zanahorria', ['␠␠z', '␠za', 'zan', 'ana', 'nah', 'aho', 'hor', 'orr', 'rri', 'ria', 'ia␠'], 90)]):
+                ('zanahoria', ['··z', '·za', 'zan', 'ana', 'nah', 'aho', 'hor', 'ori', 'ria', 'ia·'], 40),
+                ('zanahorria', ['··z', '·za', 'zan', 'ana', 'nah', 'aho', 'hor', 'orr', 'rri', 'ria', 'ia·'], 90)]):
             p.append(lib.text(20, y + 20, pal, 'dg-label'))
             for i, t in enumerate(trs):
                 x = 130 + i * 56
@@ -210,7 +210,7 @@ curl -sS -u "elastic:$ELASTIC_PASSWORD" -H 'Content-Type: application/json' \\
     def lapida(f):
         return [lib.text(20, 20, 'Borrar con DELETE', 'dg-group'),
                 caja(20, 30, 130, 52, 'DELETE v6', [], 'service'), flecha(f, 'M152 56 H196'),
-                caja(200, 30, 190, 52, 'recuerda v6 un rato', ['gc_deletes: 60 s'], 'cache'), flecha(f, 'M392 56 H436', 'pasa el rato', 414, 48),
+                caja(200, 30, 176, 52, 'recuerda v6', ['gc_deletes: 60 s'], 'cache'), flecha(f, 'M378 56 H436', 'después', 408, 48),
                 caja(440, 30, 160, 52, 'llega la v5 vieja', [], 'service'), flecha(f, 'M602 56 H636'),
                 caja(640, 30, 110, 52, 'resucita', [], cls='dg-bad'),
                 lib.text(20, 114, 'Borrar con lápida', 'dg-group'),
@@ -267,6 +267,7 @@ curl -sS -u "elastic:$ELASTIC_PASSWORD" -H 'Content-Type: application/json' \\
     a(archivo('scripts/lib.sh', 'shell'))
     a(archivo('scripts/buscar.sh', 'shell'))
     a(archivo('scripts/admin.sh', 'shell'))
+    a('<p><code>./mvnw</code> es el Maven Wrapper. Créalo una vez en la carpeta del proyecto con <code>mvn wrapper:wrapper</code>, o usa tu <code>mvn</code> en su lugar en todos los comandos.</p>\n')
     a(codigo('shell', '''
 chmod +x scripts/*.sh
 ./mvnw -q -DskipTests package
