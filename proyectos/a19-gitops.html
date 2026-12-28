@@ -1,0 +1,2303 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A19. Del commit al clúster</title>
+<meta name="description" content="Un pipeline de GitHub Actions que prueba con Testcontainers, escanea la imagen con Trivy y la publica en GHCR por digest, y Argo CD dentro de un k3s local que la despliega solo leyendo Git, sin abrir el clúster a internet.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/css/tokens.css">
+<link rel="stylesheet" href="../assets/css/layout.css">
+<link rel="stylesheet" href="../assets/css/components.css">
+<link rel="stylesheet" href="../assets/css/projects.css">
+</head>
+<body data-root="../" data-project="a19" class="page-guide">
+<a class="skip-link" href="#contenido">Saltar al contenido</a>
+
+<header class="topbar">
+  <button class="menu-btn" type="button" aria-expanded="false" aria-controls="ruta" aria-label="Abrir la lista de proyectos"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.8"/></svg>Ruta</button>
+  <button class="side-toggle" type="button" aria-controls="ruta" aria-pressed="false" aria-label="Ocultar la barra lateral" title="Ocultar o mostrar la barra lateral"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="1.5" y="2.5" width="15" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.5 2.5v13" stroke="currentColor" stroke-width="1.5"/></svg></button>
+  <a class="brand" href="../index.html">
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path class="bm-line" d="M5 20 L13 12 L21 6" fill="none" stroke-width="2.5" stroke-linecap="round"/><circle class="bm-a" cx="5" cy="20" r="3.5"/><circle class="bm-b" cx="13" cy="12" r="3.2" stroke-width="2.4"/><circle class="bm-c" cx="21" cy="6" r="3.2" stroke-width="2.4"/></svg>
+    <span class="brand-label">Diseño de sistemas reales</span>
+  </a>
+  <nav class="topnav" aria-label="Principal">
+    <a href="../index.html">Curso</a>
+    <a href="../proyectos.html" aria-current="page">Proyectos</a>
+    <a href="../glosario.html">Glosario</a>
+    <span class="top-progress" data-top-progress></span>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="ruta" aria-label="Proyectos">
+    <nav data-project-route></nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <article class="content">
+
+      <header class="title-block">
+        <h1>Del commit al clúster</h1>
+        <p class="lead">Desplegar a mano es copiar un comando y confiar en que nadie se salte un paso. Vas a hacer que un push recorra solo las pruebas, el escaneo y la publicación de la imagen, y que un clúster en tu máquina, al que nadie de afuera puede entrar, se entere y la despliegue sin cortar el servicio.</p>
+        <dl class="tb-grid">
+          <div><dt>Proyecto</dt><dd>A19</dd></div>
+          <div><dt>Plan</dt><dd>Bloque 4</dd></div>
+          <div><dt>Tiempo estimado</dt><dd>6 a 8 h</dd></div>
+          <div><dt>Módulos</dt><dd>M56, M57</dd></div>
+          <div><dt>Estado</dt><dd data-project-status="a19">Sin empezar</dd></div>
+        </dl>
+      </header>
+<section class="objectives" data-toc="skip" aria-labelledby="obj">
+<h2 class="plain" id="obj">Al terminar podrás</h2>
+<ul>
+<li>Correr las pruebas con un PostgreSQL de verdad en GitHub Actions, con Testcontainers y sin declarar servicios.</li>
+<li>Publicar en GHCR una imagen por capas, escaneada antes con Trivy, y referirla por su digest.</li>
+<li>Dar a cada job solo los permisos que usa y fijar cada acción por el SHA de su commit.</li>
+<li>Desplegar con Argo CD en un k3s local que solo hace conexiones de salida, y volver atrás con <code>git revert</code>.</li>
+<li>Apagar un pod con trabajo en vuelo sin perderlo, y probarlo con JUnit.</li>
+</ul>
+</section>
+<h2 id="excusa">La excusa</h2>
+<p>Tienes un servicio chico que recibe <b>encargos</b>: trabajos que tardan entre unos milisegundos y diez segundos. Hoy lo despliegas a mano: compilas, construyes la imagen, la subes y cambias la versión en el clúster. Cada paso puede saltarse, y un viernes alguien despliega sin correr las pruebas.</p>
+<p>La meta: que un <code>git push</code> a <code>main</code> baste. El pipeline prueba, construye, escanea y publica; después anota en Git qué imagen quiere que corra. Un controlador dentro del clúster, <a href="https://argo-cd.readthedocs.io/">Argo CD</a>, lee Git y hace que el clúster se parezca a lo que dice. Eso es <b>GitOps</b>: Git describe el estado deseado, y un proceso lo compara con el real todo el tiempo.</p>
+<figure class="figure" data-arch>
+<div class="figure-frame">
+<svg viewBox="0 0 770 356" role="img" aria-labelledby="a19f1t a19f1d">
+<title id="a19f1t">Del commit al clúster</title>
+<desc id="a19f1d">Desde tu máquina haces git push a GitHub. Actions prueba, escanea y publica la imagen en GHCR, y vuelve a escribir en el repositorio el digest. Argo CD, dentro del clúster local, clona el repositorio y aplica los manifiestos; los pods descargan la imagen de GHCR y usan PostgreSQL. Todas las flechas que cruzan el borde del clúster salen de él.</desc>
+<defs><marker id="a19f1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<g data-part="dev"><rect class="dg-layer" x="20" y="20" width="130" height="56" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="85" y="44" text-anchor="middle">Tu máquina</text><text class="dg-tiny dg-mono" x="85" y="60" text-anchor="middle">git push</text></g>
+<g data-part="git"><rect class="dg-layer" x="230" y="20" width="150" height="56" rx="8" style="--c: var(--l-external)"/><text class="dg-label" x="305" y="44" text-anchor="middle">GitHub</text><text class="dg-tiny dg-mono" x="305" y="60" text-anchor="middle">repositorio</text></g>
+<g data-part="ci"><rect class="dg-layer" x="470" y="20" width="150" height="56" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="545" y="44" text-anchor="middle">Actions</text><text class="dg-tiny dg-mono" x="545" y="60" text-anchor="middle">probar, escanear</text></g>
+<g data-part="ghcr"><rect class="dg-layer" x="470" y="130" width="150" height="56" rx="8" style="--c: var(--l-external)"/><text class="dg-label" x="545" y="154" text-anchor="middle">GHCR</text><text class="dg-tiny dg-mono" x="545" y="170" text-anchor="middle">imagen @sha256</text></g>
+<rect class="dg-frame" x="20" y="220" width="730" height="120" rx="10"/>
+<text class="dg-group" x="34" y="240" text-anchor="start">Tu clúster k3s (solo en 127.0.0.1)</text>
+<g data-part="argo"><rect class="dg-layer" x="60" y="256" width="150" height="60" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="135" y="282" text-anchor="middle">Argo CD</text><text class="dg-tiny dg-mono" x="135" y="298" text-anchor="middle">lee y aplica</text></g>
+<g data-part="app"><rect class="dg-layer" x="310" y="256" width="150" height="60" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="385" y="282" text-anchor="middle">encargos</text><text class="dg-tiny dg-mono" x="385" y="298" text-anchor="middle">2 pods</text></g>
+<g data-part="pg"><rect class="dg-layer" x="560" y="256" width="150" height="60" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="635" y="282" text-anchor="middle">PostgreSQL</text><text class="dg-tiny dg-mono" x="635" y="298" text-anchor="middle">1 pod</text></g>
+<path class="dg-edge" d="M150 48 H228" marker-end="url(#a19f1a)"/>
+<path class="dg-edge" d="M380 36 H468" marker-end="url(#a19f1a)"/>
+<path class="dg-edge" d="M468 62 H382" marker-end="url(#a19f1a)"/><text class="dg-tiny" x="425" y="78" text-anchor="middle">digest</text>
+<path class="dg-edge" d="M545 76 V128" marker-end="url(#a19f1a)"/><text class="dg-tiny" x="556" y="108" text-anchor="start">push</text>
+<path class="dg-edge" d="M135 256 V120 H290 V78" marker-end="url(#a19f1a)"/><text class="dg-tiny" x="142" y="112" text-anchor="start">clona (cada 2 a 3 min)</text>
+<path class="dg-edge" d="M210 286 H308" marker-end="url(#a19f1a)"/><text class="dg-tiny" x="259" y="278" text-anchor="middle">aplica</text>
+<path class="dg-edge" d="M460 286 H558" marker-end="url(#a19f1a)"/>
+<path class="dg-edge" d="M385 256 V210 H545 V188" marker-end="url(#a19f1a)"/><text class="dg-tiny" x="465" y="204" text-anchor="middle">descarga</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.1.</b> Todas las flechas que cruzan el borde del clúster nacen adentro: Argo CD clona y los nodos descargan. GitHub nunca llama a tu máquina, así que no hay que abrir ningún puerto ni darle credenciales del clúster al pipeline.</figcaption>
+</figure>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>#</th><th>De → a</th><th>Qué viaja</th><th>Con qué permiso</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>Tu máquina → GitHub</td><td>commits, por HTTPS</td><td>tu cuenta</td></tr>
+<tr><td>2</td><td>Actions → GHCR</td><td>capas de la imagen</td><td><code>GITHUB_TOKEN</code> con <code>packages: write</code></td></tr>
+<tr><td>3</td><td>Actions → repositorio</td><td>un commit que cambia el digest</td><td><code>GITHUB_TOKEN</code> con <code>contents: write</code></td></tr>
+<tr><td>4</td><td>Argo CD → GitHub</td><td>clonar</td><td>ninguno: el repositorio es público</td></tr>
+<tr><td>5</td><td>Nodo → GHCR</td><td>descargar la imagen</td><td>un token tuyo de solo lectura</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="endpoints">Los endpoints</h2>
+<p>La aplicación es a propósito pequeña: lo que se estudia es cómo llega al clúster. Tiene un detalle que importa después, un trabajo que dura.</p>
+<div class="table-wrap">
+<table class="t pj-ep">
+<thead><tr><th>Método y ruta</th><th>Qué hace</th><th>Respuestas</th></tr></thead>
+<tbody>
+<tr><td><span class="ep-method" data-m="POST">POST</span><code>/api/encargos</code></td><td>Crea un encargo y hace el trabajo dentro del request.</td><td>201, 400</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/api/encargos/{id}</code></td><td>En qué estado está.</td><td>200, 404</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/api/version</code></td><td>Qué commit y qué pod contestan.</td><td>200</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/actuator/health/readiness</code></td><td>Para Kubernetes: puede recibir tráfico.</td><td>200, 503</td></tr>
+</tbody>
+</table>
+</div>
+<div class="endpoint">
+<div class="ep-head"><span class="ep-method" data-m="POST">POST</span><code class="ep-path">/api/encargos</code></div>
+<p class="ep-desc">El "trabajo" es esperar <code>duracionMs</code>, entre 1 y 10&#8239;000. Sirve para tener requests en vuelo cuando se apaga un pod.</p>
+<div class="ep-body">
+<p class="ep-sec">Request</p>
+<pre data-lang="http"><code>POST /api/encargos HTTP/1.1
+Host: localhost:8080
+Content-Type: application/json
+
+{"duracionMs": 500}</code></pre>
+<p class="ep-sec">Respuesta 201</p>
+<pre data-lang="json"><code>{"id": 1, "duracionMs": 500, "estado": "hecho", "tomadoPor": "encargos-…"}</code></pre>
+<p class="ep-sec">Códigos de respuesta</p>
+<ul class="ep-responses">
+<li><span class="st st--2xx">201</span><span>Hecho, con <code>Location</code>.</span></li>
+<li><span class="st st--4xx">400</span><span><code>duracionMs</code> fuera de rango.</span></li>
+</ul>
+</div>
+</div>
+<h2 id="dependencias">Dependencias</h2>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Dependencia</th><th>Para qué</th></tr></thead>
+<tbody>
+<tr><td><code>spring-boot-starter-webmvc</code></td><td>La API REST sobre Tomcat.</td></tr>
+<tr><td><code>spring-boot-starter-validation</code></td><td>Rechazar un <code>duracionMs</code> fuera de rango con 400.</td></tr>
+<tr><td><code>spring-boot-starter-actuator</code></td><td>Las pruebas de vida y de preparación que usa Kubernetes.</td></tr>
+<tr><td><code>spring-boot-starter-jdbc</code>, <code>postgresql</code></td><td>Hikari y <code>JdbcClient</code>: SQL a la vista.</td></tr>
+<tr><td><code>spring-boot-starter-flyway</code>, <code>flyway-database-postgresql</code></td><td>Crear la tabla al arrancar.</td></tr>
+<tr><td><code>spring-boot-starter-webmvc-test</code>, <code>spring-boot-testcontainers</code>, <code>testcontainers-postgresql</code> (test)</td><td>JUnit y un PostgreSQL 18 que se crea para las pruebas.</td></tr>
+<tr><td><code>gatling-charts-highcharts</code> (test)</td><td>Carga mientras despliegas.</td></tr>
+</tbody>
+</table>
+</div>
+<details class="solution" data-toc="skip">
+<summary>Ver el pom.xml completo</summary>
+<div class="solution-body">
+<pre data-lang="xml" data-file="pom.xml"><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd"&gt;
+  &lt;modelVersion&gt;4.0.0&lt;/modelVersion&gt;
+
+  &lt;parent&gt;
+    &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+    &lt;artifactId&gt;spring-boot-starter-parent&lt;/artifactId&gt;
+    &lt;version&gt;4.2.1&lt;/version&gt;
+    &lt;relativePath/&gt;
+  &lt;/parent&gt;
+
+  &lt;groupId&gt;lab&lt;/groupId&gt;
+  &lt;artifactId&gt;encargos&lt;/artifactId&gt;
+  &lt;version&gt;0.1.0&lt;/version&gt;
+
+  &lt;properties&gt;
+    &lt;java.version&gt;25&lt;/java.version&gt;
+    &lt;gatling.version&gt;3.17.0&lt;/gatling.version&gt;
+    &lt;gatling-maven-plugin.version&gt;4.23.0&lt;/gatling-maven-plugin.version&gt;
+  &lt;/properties&gt;
+
+  &lt;dependencies&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-webmvc&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-validation&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-actuator&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-jdbc&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-flyway&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.flywaydb&lt;/groupId&gt;
+      &lt;artifactId&gt;flyway-database-postgresql&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.postgresql&lt;/groupId&gt;
+      &lt;artifactId&gt;postgresql&lt;/artifactId&gt;
+      &lt;scope&gt;runtime&lt;/scope&gt;
+    &lt;/dependency&gt;
+
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-webmvc-test&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-testcontainers&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.testcontainers&lt;/groupId&gt;
+      &lt;artifactId&gt;testcontainers-postgresql&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;io.gatling.highcharts&lt;/groupId&gt;
+      &lt;artifactId&gt;gatling-charts-highcharts&lt;/artifactId&gt;
+      &lt;version&gt;${gatling.version}&lt;/version&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+  &lt;/dependencies&gt;
+
+  &lt;build&gt;
+    &lt;finalName&gt;encargos&lt;/finalName&gt;
+    &lt;plugins&gt;
+      &lt;plugin&gt;
+        &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+        &lt;artifactId&gt;spring-boot-maven-plugin&lt;/artifactId&gt;
+      &lt;/plugin&gt;
+      &lt;plugin&gt;
+        &lt;groupId&gt;io.gatling&lt;/groupId&gt;
+        &lt;artifactId&gt;gatling-maven-plugin&lt;/artifactId&gt;
+        &lt;version&gt;${gatling-maven-plugin.version}&lt;/version&gt;
+      &lt;/plugin&gt;
+    &lt;/plugins&gt;
+  &lt;/build&gt;
+&lt;/project&gt;</code></pre>
+</div>
+</details>
+<h2 id="infraestructura">La infraestructura</h2>
+<p>Necesitas JDK 25, Docker, Git, <code>kubectl</code> (1.36, 1.37 o 1.38: no más de una versión menor de distancia del servidor <span class="badge badge--doc">Documentado</span>), Maven una sola vez para crear el wrapper, y una cuenta de GitHub. Las versiones se revisaron el 28 de diciembre de 2026 en las páginas de releases de cada proyecto, en Maven Central y en Docker Hub <span class="badge badge--doc">Documentado</span>.</p>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Pieza</th><th>Versión</th><th>Cómo se fija</th></tr></thead>
+<tbody>
+<tr><td>Spring Boot</td><td>4.2.1</td><td>El <code>parent</code> del pom</td></tr>
+<tr><td>Gatling y su <span class="no-autolink">plugin</span></td><td>3.17.0 y 4.23.0</td><td>Propiedades del pom</td></tr>
+<tr><td>actions/checkout</td><td>7.0.1</td><td>SHA <code>3d3c42e5…</code></td></tr>
+<tr><td>actions/setup-java</td><td>6.3.0</td><td>SHA <code>d1374f8a…</code></td></tr>
+<tr><td>Trivy</td><td>0.77.0</td><td>Etiqueta de la imagen <code>aquasec/trivy</code></td></tr>
+<tr><td>k3s</td><td>v1.37.4+k3s1 (canal estable)</td><td>Etiqueta de la imagen <code>rancher/k3s</code></td></tr>
+<tr><td>Argo CD</td><td>3.6.7, probado con Kubernetes 1.34 a 1.37</td><td>La URL del manifiesto de instalación</td></tr>
+<tr><td>PostgreSQL y Java</td><td><code>postgres:18</code>, <code>eclipse-temurin:25-jre</code></td><td>Versión mayor</td></tr>
+</tbody>
+</table>
+</div>
+<p>Así queda el repositorio:</p>
+<pre data-lang="text"><code>a19-gitops/
+├── pom.xml, Dockerfile, .dockerignore, .gitignore, .gitattributes
+├── mvnw, mvnw.cmd, .mvn/          # el wrapper, lo genera Maven (paso 1)
+├── .github/workflows/ci.yml       # el pipeline
+├── cluster/compose.yaml           # k3s en tu máquina
+├── deploy/
+│   ├── app/                       # lo que Argo CD aplica
+│   │   ├── kustomization.yaml
+│   │   ├── namespace.yaml
+│   │   ├── postgres.yaml
+│   │   └── app.yaml
+│   └── argocd/application.yaml    # qué carpeta mirar (se aplica una vez)
+├── scripts/vigilar.sh
+└── src/
+    ├── main/java/lab/encargos/    # 6 clases
+    ├── main/resources/            # application.yaml y db/migration/
+    └── test/java/lab/encargos/    # pruebas y la simulación de Gatling</code></pre>
+<pre data-lang="yaml" data-file="cluster/compose.yaml"><code># Un clúster de k3s de un nodo dentro de un contenedor. Nada escucha fuera de tu máquina.
+name: a19
+
+services:
+  k3s:
+    image: rancher/k3s:v1.37.4-k3s1
+    command:
+      - server
+      - --tls-san=127.0.0.1
+      - --disable=traefik
+    privileged: true
+    tmpfs:
+      - /run
+      - /var/run
+    environment:
+      K3S_KUBECONFIG_OUTPUT: /salida/kubeconfig.yaml
+      K3S_KUBECONFIG_MODE: "644"
+    ports:
+      - "127.0.0.1:6443:6443"   # el API de Kubernetes
+      - "127.0.0.1:8080:8080"   # el Service de la app, publicado por ServiceLB
+    volumes:
+      - datos:/var/lib/rancher/k3s
+      - ./kube:/salida
+    healthcheck:
+      test: ["CMD", "kubectl", "get", "--raw", "/readyz"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  datos:</code></pre>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 160" role="img" aria-labelledby="a19f2t a19f2d">
+<title id="a19f2t">Qué se publica fuera del contenedor de k3s</title>
+<desc id="a19f2d">A la izquierda, publicar los puertos en 0.0.0.0 los deja al alcance de toda la red local. A la derecha, con 127.0.0.1 solo responde tu máquina, y Argo CD no publica ningún puerto: se entra con port-forward.</desc>
+<defs><marker id="a19f2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="128" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="128" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">Abierto</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Cerrado</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">"6443:6443"  (equivale a 0.0.0.0)</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">Cualquiera en tu Wi-Fi llega al API</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">Argo CD con un Ingress público</text>
+<text class="dg-small" x="32" y="126" text-anchor="start">El pipeline necesita un kubeconfig</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">"127.0.0.1:6443:6443"</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">Solo tu máquina llega al API</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">Argo CD sin puerto: port-forward</text>
+<text class="dg-small" x="405" y="126" text-anchor="start">El pipeline no conoce el clúster</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.2.</b> Un clúster local no necesita ser visible. Publicar en <code>127.0.0.1</code> es la diferencia entre un laboratorio y un servidor de Kubernetes ofrecido a tu red.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Un k3s de un solo nodo en Docker Compose, con volumen propio y healthcheck: <code>docker compose up -d --wait</code> vuelve cuando el API responde. ServiceLB, que trae k3s, publica el Service de la app en el 8080 del nodo, y por eso se apaga Traefik: aquí no hay rutas que repartir.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Un clúster en la nube, que cuesta dinero y habría que proteger, y los tres nodos de <a href="a07-kubernetes.html#paso-cluster">A07</a>: aquí no se drena ningún nodo. También un registro local como el de A07, porque el pipeline corre en GitHub y no puede empujar a tu máquina.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>k3s necesita <code>privileged</code>: el contenedor tiene tanto poder como Docker. No corras en él imágenes que no conoces.</dd></div>
+</dl>
+<h2 id="paso-a-paso">Paso a paso</h2>
+<h3 id="paso-servicio">Paso 1. El servicio y su tabla</h3>
+<p>Crea la carpeta <code>a19-gitops</code> con el <code>pom.xml</code> de arriba y estos archivos. La tabla <code>encargos</code> es la única estructura de datos del proyecto, y ya trae las columnas que la versión con hilos va a necesitar.</p>
+<figure class="schema">
+<figcaption class="schema-head"><code class="schema-name">encargos</code><span class="schema-chip">PostgreSQL</span><span class="badge badge--ref">Diseño de referencia</span></figcaption>
+<div class="table-wrap">
+<table class="t t--schema">
+<thead><tr><th>Campo</th><th>Tipo</th><th>Restricciones</th><th>Para qué</th></tr></thead>
+<tbody>
+<tr><td><code>id</code><span class="key">PK</span></td><td>bigint</td><td>identidad</td><td>Orden de llegada.</td></tr>
+<tr><td><code>duracion_ms</code></td><td>integer</td><td>1 a 10&#8239;000</td><td>Cuánto dura el trabajo.</td></tr>
+<tr><td><code>estado</code></td><td>text</td><td>pendiente, en_curso, hecho</td><td>Dónde va.</td></tr>
+<tr><td><code>tomado_por</code></td><td>text</td><td></td><td>Qué pod lo está haciendo.</td></tr>
+<tr><td><code>tomado_en</code></td><td>timestamptz</td><td></td><td>Para detectar los abandonados.</td></tr>
+<tr><td><code>creado_en</code>, <code>terminado_en</code></td><td>timestamptz</td><td></td><td>Cuánto esperó y cuánto tardó.</td></tr>
+</tbody>
+</table>
+</div>
+</figure>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 150" role="img" aria-labelledby="a19f3t a19f3d">
+<title id="a19f3t">Los estados de un encargo</title>
+<desc id="a19f3d">Un encargo nace pendiente o en curso, pasa a en curso cuando alguien lo toma y a hecho cuando termina. Si el pod se apaga, vuelve a pendiente.</desc>
+<defs><marker id="a19f3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="20" y="20" width="216.667" height="70" rx="8"/>
+<text class="dg-label" x="128.33333333333331" y="46" text-anchor="middle">pendiente</text>
+<text class="dg-tiny" x="128.33333333333331" y="66" text-anchor="middle">nadie lo tiene (versión con</text>
+<text class="dg-tiny" x="128.33333333333331" y="81" text-anchor="middle">hilos)</text>
+<path class="dg-edge" d="M238.667 55 H272.667" marker-end="url(#a19f3a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="276.667" y="20" width="216.667" height="70" rx="8"/>
+<text class="dg-label" x="384.99999999999994" y="46" text-anchor="middle">en_curso</text>
+<text class="dg-tiny" x="384.99999999999994" y="66" text-anchor="middle">tomado_por y tomado_en</text>
+<path class="dg-edge" d="M495.333 55 H529.333" marker-end="url(#a19f3a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="533.333" y="20" width="216.667" height="70" rx="8"/>
+<text class="dg-label" x="641.6666666666666" y="46" text-anchor="middle">hecho</text>
+<text class="dg-tiny" x="641.6666666666666" y="66" text-anchor="middle">terminado_en</text>
+<text class="dg-small" x="20" y="134" text-anchor="start">Si el pod se apaga o muere, de en_curso vuelve a pendiente.</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.3.</b> La versión tradicional entra directo en <code>en_curso</code>. La versión con hilos usa los tres estados y la flecha de regreso.</figcaption>
+</figure>
+<pre data-lang="sql" data-file="src/main/resources/db/migration/V1__encargos.sql"><code>CREATE TABLE encargos (
+    id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    duracion_ms  integer     NOT NULL CHECK (duracion_ms BETWEEN 1 AND 10000),
+    estado       text        NOT NULL CHECK (estado IN ('pendiente', 'en_curso', 'hecho')),
+    tomado_por   text,
+    tomado_en    timestamptz,
+    creado_en    timestamptz NOT NULL DEFAULT now(),
+    terminado_en timestamptz
+);
+
+-- Los trabajadores solo miran los pendientes: el índice guarda solo esos.
+CREATE INDEX encargos_pendientes ON encargos (id) WHERE estado = 'pendiente';</code></pre>
+<pre data-lang="yaml" data-file="src/main/resources/application.yaml"><code>spring:
+  application:
+    name: encargos
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/encargos}
+    username: ${DB_USER:encargos}
+    password: ${DB_PASSWORD:encargos}
+    hikari:
+      connection-timeout: 3000
+  lifecycle:
+    # Cuánto puede tardar en apagarse cada fase. El pod tiene 45 s en total.
+    timeout-per-shutdown-phase: 20s
+
+server:
+  # Con SIGTERM, Tomcat deja de aceptar y termina lo que tiene en curso.
+  shutdown: graceful
+
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+app:
+  version:
+    commit: ${GIT_SHA:local}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/encargos/EncargosApplication.java"><code>package lab.encargos;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+@SpringBootApplication
+public class EncargosApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(EncargosApplication.class, args);
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/encargos/Encargo.java"><code>package lab.encargos;
+
+public record Encargo(long id, int duracionMs, String estado, String tomadoPor) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/encargos/EncargoRepository.java"><code>package lab.encargos;
+
+import java.util.Optional;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class EncargoRepository {
+
+    private static final String COLUMNAS = "id, duracion_ms, estado, tomado_por";
+
+    private final JdbcClient jdbc;
+
+    public EncargoRepository(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public Encargo crear(int duracionMs, String pod) {
+        return jdbc.sql("""
+                INSERT INTO encargos (duracion_ms, estado, tomado_por, tomado_en)
+                VALUES (?, 'en_curso', ?, now())
+                RETURNING %s""".formatted(COLUMNAS))
+                .params(duracionMs, pod)
+                .query(Encargo.class)
+                .single();
+    }
+
+    public Encargo terminar(long id) {
+        return jdbc.sql("""
+                UPDATE encargos SET estado = 'hecho', terminado_en = now()
+                WHERE id = ?
+                RETURNING %s""".formatted(COLUMNAS))
+                .param(id)
+                .query(Encargo.class)
+                .single();
+    }
+
+    public Optional&lt;Encargo&gt; buscar(long id) {
+        return jdbc.sql("SELECT " + COLUMNAS + " FROM encargos WHERE id = ?")
+                .param(id)
+                .query(Encargo.class)
+                .optional();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/encargos/EncargoController.java"><code>package lab.encargos;
+
+import java.net.URI;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class EncargoController {
+
+    public record Nuevo(@Min(1) @Max(10000) int duracionMs) {
+    }
+
+    private final EncargoRepository encargos;
+    private final String pod;
+
+    public EncargoController(EncargoRepository encargos,
+                             @Value("${HOSTNAME:local}") String pod) {
+        this.encargos = encargos;
+        this.pod = pod;
+    }
+
+    @PostMapping("/api/encargos")
+    public ResponseEntity&lt;Encargo&gt; crear(@Valid @RequestBody Nuevo nuevo) throws InterruptedException {
+        Encargo tomado = encargos.crear(nuevo.duracionMs(), pod);
+        // El "trabajo" es esperar. El request dura lo que dura el encargo.
+        Thread.sleep(tomado.duracionMs());
+        Encargo hecho = encargos.terminar(tomado.id());
+        return ResponseEntity.created(URI.create("/api/encargos/" + hecho.id())).body(hecho);
+    }
+
+    @GetMapping("/api/encargos/{id}")
+    public ResponseEntity&lt;Encargo&gt; buscar(@PathVariable long id) {
+        return ResponseEntity.of(encargos.buscar(id));
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/encargos/VersionController.java"><code>package lab.encargos;
+
+import java.util.Map;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class VersionController {
+
+    private final Map&lt;String, String&gt; version;
+
+    public VersionController(@Value("${app.version.commit}") String commit,
+                             @Value("${HOSTNAME:local}") String pod) {
+        this.version = Map.of("commit", commit, "pod", pod);
+    }
+
+    @GetMapping("/api/version")
+    public Map&lt;String, String&gt; version() {
+        return version;
+    }
+}</code></pre>
+<p>Genera el wrapper de Maven, que fija la versión con la que compilan tu máquina y el pipeline:</p>
+<pre data-lang="bash"><code>mvn -N wrapper:wrapper -Dmaven=3.9.16
+./mvnw -q -DskipTests package      # tiene que dejar target/encargos.jar</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>El trabajo se hace dentro del request: <code>POST</code> no responde hasta terminar. Es lo más simple, y el apagado ordenado de Tomcat ya sabe esperar un request en curso. <code>app.version.commit</code> sale de la variable <code>GIT_SHA</code>, para saber siempre qué versión contesta.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Una cola externa. Para un trabajo de segundos y un solo servicio, una tabla alcanza; Kafka está en el módulo de mensajería.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>El cliente espera hasta 10&#8239;s con una conexión abierta, y si se corta no sabe si el encargo se hizo. La <a href="#hilos">versión con hilos</a> responde 202 y lo separa.</dd></div>
+</dl>
+<h3 id="paso-imagen">Paso 2. Una imagen por capas</h3>
+<pre data-lang="dockerfile" data-file="Dockerfile"><code>FROM eclipse-temurin:25-jre AS capas
+WORKDIR /construir
+COPY target/encargos.jar application.jar
+RUN java -Djarmode=tools -jar application.jar extract --layers --destination salida
+
+FROM eclipse-temurin:25-jre
+WORKDIR /app
+# Primero lo que casi nunca cambia: cada COPY es una capa.
+COPY --from=capas /construir/salida/dependencies/ ./
+COPY --from=capas /construir/salida/spring-boot-loader/ ./
+COPY --from=capas /construir/salida/snapshot-dependencies/ ./
+COPY --from=capas /construir/salida/application/ ./
+ARG GIT_SHA=local
+ENV GIT_SHA=$GIT_SHA
+USER 10001:10001
+# exec: la JVM es el proceso 1 y recibe el SIGTERM directamente.
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "application.jar"]</code></pre>
+<pre data-lang="text" data-file=".dockerignore"><code>*
+!target/encargos.jar</code></pre>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 160" role="img" aria-labelledby="a19f4t a19f4d">
+<title id="a19f4t">Qué se vuelve a subir cuando cambia una línea de código</title>
+<desc id="a19f4d">Con el jar entero en una capa, cambiar una clase obliga a subir y bajar todo, dependencias incluidas. Extraído por capas, las dependencias quedan en una capa que no cambia y solo viaja la capa de la aplicación.</desc>
+<defs><marker id="a19f4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="128" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="128" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">Una capa</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Cuatro capas</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">COPY encargos.jar  (una sola capa)</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">Cambias una clase</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">Se sube el jar entero</text>
+<text class="dg-small" x="32" y="126" text-anchor="start">Cada nodo baja el jar entero</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">dependencies/  (no cambió: ya está)</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">spring-boot-loader/  (no cambió)</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">snapshot-dependencies/  (no cambió)</text>
+<text class="dg-small" x="405" y="126" text-anchor="start">application/  (solo esto viaja)</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.4.</b> El orden de los <code>COPY</code> va de lo que menos cambia a lo que más. El registro y los nodos reutilizan las capas que ya tienen.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd><code>jarmode=tools extract --layers</code>, el modo que trae Spring Boot <span class="badge badge--doc">Documentado</span>, en una construcción de dos etapas. El usuario 10001 no es root, y el <code>ENTRYPOINT</code> en forma de lista deja a la JVM como proceso 1, para que reciba el SIGTERM.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Compilar dentro del Dockerfile: el pipeline ya compila con caché de Maven. Buildpacks, que también hace capas, pero esconde lo que quieres ver.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Olvidar el <code>.dockerignore</code> y mandar al constructor tus secretos y la carpeta <code>.git</code>. Aquí se ignora todo menos el jar.</dd></div>
+</dl>
+<h3 id="paso-repo">Paso 3. El repositorio</h3>
+<p>Crea en GitHub un repositorio <b>público</b> y vacío llamado <code>a19-gitops</code>. Antes del primer commit, deja en su lugar <code>.gitignore</code> y <code>.gitattributes</code>.</p>
+<pre data-lang="text" data-file=".gitignore"><code>target/
+cluster/kube/
+# Ningún secreto entra al repositorio: el clúster los recibe por kubectl.
+.env
+*.pem</code></pre>
+<pre data-lang="text" data-file=".gitattributes"><code>* text=auto
+# Los scripts que corren en Linux necesitan LF aunque clones en Windows.
+mvnw eol=lf
+*.sh eol=lf
+*.cmd eol=crlf</code></pre>
+<pre data-lang="bash"><code>git init -b main
+git add .
+git update-index --chmod=+x mvnw    # en Windows, Git no guarda el permiso de ejecución
+git commit -m "servicio de encargos"
+git remote add origin https://github.com/TU_USUARIO/a19-gitops.git</code></pre>
+<p>No hagas <code>push</code> todavía: primero va el workflow. En <b>Settings → Actions → General</b>, deja <i>Workflow permissions</i> en lectura: cada job va a pedir lo que necesite.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 160" role="img" aria-labelledby="a19f5t a19f5d">
+<title id="a19f5t">Qué entra a Git y qué no</title>
+<desc id="a19f5d">En Git van el código, el workflow y los manifiestos. Fuera quedan la contraseña de la base, el token de descarga y el kubeconfig, que se entregan al clúster con kubectl.</desc>
+<defs><marker id="a19f5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="128" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="128" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">Fuera de Git</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">En Git</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">Contraseña de PostgreSQL</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">Token para descargar de GHCR</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">cluster/kube/kubeconfig.yaml</text>
+<text class="dg-small" x="32" y="126" text-anchor="start">Cualquier .env</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">Código y pruebas</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">ci.yml y Dockerfile</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">Manifiestos: nombran el Secret</text>
+<text class="dg-small" x="405" y="126" text-anchor="start">El digest de la imagen</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.5.</b> Los manifiestos dicen "usa el Secret <code>base</code>", no qué contiene. Un secreto que llegó una vez a un repositorio público hay que darlo por robado y cambiarlo.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Un solo repositorio para el código y para <code>deploy/</code>, público para que Argo CD lo lea sin credenciales.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Dos repositorios, uno de código y otro de configuración: es lo habitual en equipos, porque separa quién puede desplegar de quién puede programar. Un repositorio privado, que exige una deploy key de solo lectura en Argo CD.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>El ejecutable <code>mvnw</code> sin permiso: el job falla con <code>Permission denied</code>. Y los saltos de línea de Windows en <code>mvnw</code>, que <code>.gitattributes</code> evita.</dd></div>
+</dl>
+<h3 id="paso-pruebas">Paso 4. El pipeline: las pruebas</h3>
+<p>Primero las pruebas de tu máquina. Testcontainers arranca un PostgreSQL 18 en Docker, Spring Boot toma de ahí la URL y la contraseña con <code>@ServiceConnection</code>, y al terminar se borra.</p>
+<pre data-lang="java" data-file="src/test/java/lab/encargos/TestcontainersConfig.java"><code>package lab.encargos;
+
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Bean;
+
+@TestConfiguration(proxyBeanMethods = false)
+public class TestcontainersConfig {
+
+    @Bean
+    @ServiceConnection
+    PostgreSQLContainer postgres() {
+        return new PostgreSQLContainer("postgres:18");
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/encargos/EncargoApiTest.java"><code>package lab.encargos;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+import org.junit.jupiter.api.Test;
+
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(TestcontainersConfig.class)
+class EncargoApiTest {
+
+    @LocalServerPort
+    int puerto;
+
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    private HttpResponse&lt;String&gt; pedir(String metodo, String ruta, String json) throws Exception {
+        var cuerpo = json == null ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofString(json);
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + puerto + ruta))
+                .header("Content-Type", "application/json")
+                .method(metodo, cuerpo)
+                .build();
+        return http.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void creaUnEncargoYLoDevuelveHecho() throws Exception {
+        var creado = pedir("POST", "/api/encargos", "{\"duracionMs\": 20}");
+        assertThat(creado.statusCode()).isEqualTo(201);
+        assertThat(creado.body()).contains("\"estado\":\"hecho\"");
+
+        String donde = creado.headers().firstValue("Location").orElseThrow();
+        assertThat(pedir("GET", donde, null).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void rechazaUnaDuracionFueraDeRango() throws Exception {
+        assertThat(pedir("POST", "/api/encargos", "{\"duracionMs\": 0}").statusCode()).isEqualTo(400);
+        assertThat(pedir("POST", "/api/encargos", "{\"duracionMs\": 10001}").statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void unEncargoQueNoExisteEs404() throws Exception {
+        assertThat(pedir("GET", "/api/encargos/999999", null).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void diceSuVersionYEstaListo() throws Exception {
+        assertThat(pedir("GET", "/api/version", null).body()).contains("\"commit\":\"local\"");
+        assertThat(pedir("GET", "/actuator/health/readiness", null).statusCode()).isEqualTo(200);
+    }
+}</code></pre>
+<pre data-lang="bash"><code>./mvnw verify      # tiene que terminar en BUILD SUCCESS con cuatro pruebas</code></pre>
+<p>Ahora el workflow. Crea <code>.github/workflows/ci.yml</code> con la cabecera y el primer job:</p>
+<pre data-lang="yaml"><code>name: ci
+
+on:
+  push:
+    branches: [main]
+    # El commit del digest solo toca deploy/: no vuelve a disparar la construcción.
+    paths-ignore: ["deploy/**", "**.md"]
+  pull_request:
+
+# Nada por defecto: cada job pide lo suyo.
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+      # Testcontainers usa el Docker del runner: no hay que declarar servicios.
+      - run: ./mvnw -B -ntp verify</code></pre>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 160" role="img" aria-labelledby="a19f6t a19f6d">
+<title id="a19f6t">Una acción por etiqueta contra una por SHA</title>
+<desc id="a19f6d">Una etiqueta como v7 la puede mover su dueño, o quien robe su cuenta, a otro código, y tu pipeline lo ejecuta con tus permisos. El SHA de un commit identifica un contenido exacto que no cambia.</desc>
+<defs><marker id="a19f6a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="128" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="128" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">Por etiqueta</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Por SHA</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">uses: actions/checkout@v7</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">La etiqueta se puede mover</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">Mañana corre otro código</text>
+<text class="dg-small" x="32" y="126" text-anchor="start">Con tu GITHUB_TOKEN a mano</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">uses: …@3d3c42e5…  # v7.0.1</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">El SHA nombra un solo contenido</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">Actualizar es un cambio visible</text>
+<text class="dg-small" x="405" y="126" text-anchor="start">El comentario dice qué versión es</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.6.</b> En 2026, etiquetas de la acción de Trivy se movieron a código que robaba secretos (<a href="../modules/m56-supply-chain.html#ci">M56</a>) <span class="badge badge--doc">Documentado</span>. Con el SHA, esa jugada no te alcanza.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd><code>permissions: {}</code> arriba deja el token sin nada, y cada job pide lo suyo: aquí, solo <code>contents: read</code>. <code>persist-credentials: false</code> evita que el token quede escrito en <code>.git/config</code>. Las dos únicas acciones son de GitHub y van fijadas por SHA; todo lo demás son comandos.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Un <code>services:</code> con PostgreSQL en el workflow: duplicaría en YAML lo que la prueba ya declara, y tu máquina y el runner correrían cosas distintas. El runner de Ubuntu ya trae Docker <span class="badge badge--doc">Documentado</span>.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un pull request de un fork corre tus pruebas con su código. Por eso el job de pruebas no tiene permisos de escritura ni secretos, y los jobs que publican solo corren en un <code>push</code>.</dd></div>
+</dl>
+<h3 id="paso-publicar">Paso 5. Escanear y publicar por digest</h3>
+<p>Añade al final de <code>ci.yml</code> el job <code>imagen</code>:</p>
+<pre data-lang="yaml"><code>  imagen:
+    needs: pruebas
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      imagen: ${{ steps.publicar.outputs.imagen }}
+      digest: ${{ steps.publicar.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+      - run: ./mvnw -B -ntp -DskipTests package
+      - name: Construir
+        run: |
+          docker build --pull --build-arg GIT_SHA="$GITHUB_SHA" -t encargos:ci .
+      - name: Escanear antes de publicar
+        run: |
+          docker save encargos:ci -o imagen.tar
+          docker run --rm -v "$PWD:/trabajo:ro" aquasec/trivy:0.77.0 image \
+            --input /trabajo/imagen.tar --scanners vuln \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+      - name: Publicar en GHCR
+        id: publicar
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # GHCR solo admite nombres en minúsculas.
+          IMAGEN="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag encargos:ci "$IMAGEN:$GITHUB_SHA"
+          docker push "$IMAGEN:$GITHUB_SHA"
+          DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGEN:$GITHUB_SHA" | cut -d@ -f2)
+          echo "imagen=$IMAGEN" &gt;&gt; "$GITHUB_OUTPUT"
+          echo "digest=$DIGEST" &gt;&gt; "$GITHUB_OUTPUT"</code></pre>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 274" role="img" aria-labelledby="a19f7t a19f7d">
+<title id="a19f7t">El escaneo va antes del push</title>
+<desc id="a19f7d">El job construye la imagen, la guarda en un archivo tar, Trivy la analiza y solo si no encuentra fallas graves con arreglo, el job la publica en GHCR, que responde con su digest.</desc>
+<defs><marker id="a19f7-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a19f7-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a19f7-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a19f7-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">Job imagen</text>
+<path class="dg-frame" d="M70.0 40 V264"/>
+<rect class="dg-box" x="323.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="385.0" y="29" text-anchor="middle" style="font-size:13.5px">Trivy</text>
+<path class="dg-frame" d="M385.0 40 V264"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">GHCR</text>
+<path class="dg-frame" d="M700.0 40 V264"/>
+<path class="dg-edge" d="M70.0 64 h40 v14 h-38" marker-end="url(#a19f7-a)"/>
+<text class="dg-tiny" x="116.0" y="75">docker build, docker save</text>
+<path class="dg-edge" d="M73.0 106 L380.0 106" marker-end="url(#a19f7-a)"/>
+<rect x="188.5" y="89" width="78.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="100" text-anchor="middle">imagen.tar</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M382.0 140 L75.0 140" marker-end="url(#a19f7-r)"/>
+<rect x="119.2" y="123" width="216.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="134" text-anchor="middle">salida 0 (o 1: se detiene aquí)</text>
+<path class="dg-edge" d="M73.0 174 L695.0 174" marker-end="url(#a19f7-a)"/>
+<rect x="316.3" y="157" width="137.39999999999998" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="168" text-anchor="middle">docker push :commit</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M697.0 208 L75.0 208" marker-end="url(#a19f7-r)"/>
+<rect x="329.5" y="191" width="111.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="202" text-anchor="middle">digest sha256:…</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.7.</b> Lo que no pasa el escaneo no llega al registro, así que nadie puede desplegarlo por error. Trivy lee el archivo: no necesita el socket de Docker.</figcaption>
+</figure>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 160" role="img" aria-labelledby="a19f8t a19f8d">
+<title id="a19f8t">Etiqueta contra digest</title>
+<desc id="a19f8d">Una etiqueta como la del commit es un nombre que apunta a una imagen y se puede volver a apuntar. El digest es el hash del manifiesto: si cambia un byte, cambia el digest.</desc>
+<defs><marker id="a19f8a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="128" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="128" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">Etiqueta</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Digest</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">ghcr.io/u/a19-gitops:1f4b9e7</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">Un nombre que apunta a algo</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">Se puede volver a subir encima</text>
+<text class="dg-small" x="32" y="126" text-anchor="start">Dos nodos pueden correr cosas distintas</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">ghcr.io/u/a19-gitops@sha256:…</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">El hash del manifiesto</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">No se puede reemplazar</text>
+<text class="dg-small" x="405" y="126" text-anchor="start">Todos los nodos corren lo mismo</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.8.</b> El pipeline pone la etiqueta para que tú la encuentres, y despliega el digest. La historia completa, con firma y SBOM, está en <a href="sec02-sbom-firma.html">SEC02</a> y en <a href="../modules/m56-supply-chain.html#firmas">M56</a>.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Trivy desde su imagen en una versión exacta, con <code>--severity HIGH,CRITICAL --ignore-unfixed --exit-code 1</code>: corta solo ante fallas graves que ya tienen arreglo. <code>--pull</code> pide la base más nueva. El nombre se pasa a minúsculas porque GHCR no admite mayúsculas.</dd></div>
+<div><dt>Lo que descartas</dt><dd>La acción de Trivy y las acciones de login y build de Docker: son cuatro dependencias más con acceso al token. Fallar por cualquier hallazgo: un pipeline que siempre está en rojo se termina ignorando. Para excepciones con fecha de vencimiento, mira <a href="sec01-pipeline.html">SEC01</a>.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un día el pipeline se pone rojo sin que cambies nada: apareció un CVE nuevo en una dependencia o en la base. Es lo que tiene que pasar. Actualiza la versión; si todavía no hay arreglo, <code>--ignore-unfixed</code> ya lo deja pasar.</dd></div>
+</dl>
+<h3 id="paso-cluster">Paso 6. El clúster y sus secretos</h3>
+<p>Primero haz <code>push</code> de lo que llevas: con esto, el pipeline prueba y publica tu primera imagen.</p>
+<pre data-lang="bash"><code>git add .github src/test &amp;&amp; git commit -m "pipeline: pruebas e imagen" &amp;&amp; git push -u origin main</code></pre>
+<p>En la pestaña <b>Actions</b> tienen que verse <code>pruebas</code> e <code>imagen</code> en verde, y en la portada del repositorio, a la derecha, el paquete <code>a19-gitops</code>. Los paquetes nuevos de GHCR nacen privados <span class="badge badge--doc">Documentado</span>. Para que el clúster lo descargue, crea en GitHub un <i>personal access token (classic)</i> con un solo permiso, <code>read:packages</code>, y con vencimiento. Después levanta el clúster:</p>
+<pre data-lang="bash"><code>docker compose -f cluster/compose.yaml up -d --wait
+export KUBECONFIG="$(pwd -W 2&gt;/dev/null || pwd)/cluster/kube/kubeconfig.yaml"   # pwd -W: Git Bash en Windows
+kubectl get nodes                      # un nodo en Ready
+
+kubectl apply -f deploy/app/namespace.yaml
+read -rsp "Contraseña para la base: " CLAVE; echo
+kubectl -n encargos create secret generic base --from-literal=password="$CLAVE"
+read -rsp "Token read:packages: " TOKEN; echo
+kubectl -n encargos create secret docker-registry ghcr \
+  --docker-server=ghcr.io --docker-username=TU_USUARIO --docker-password="$TOKEN"
+unset CLAVE TOKEN</code></pre>
+<p>El namespace se crea a mano solo esta vez, porque los Secrets necesitan dónde vivir. Es el primer archivo de <code>deploy/app/</code>: exige el nivel <i>restricted</i> de los Pod Security Standards (<a href="../modules/m57-contenedores-k8s.html#pss">M57</a>), así que ningún pod puede correr como root.</p>
+<pre data-lang="yaml" data-file="deploy/app/namespace.yaml"><code>apiVersion: v1
+kind: Namespace
+metadata:
+  name: encargos
+  labels:
+    # El mismo nivel que exige SEC04: un pod que no lo cumpla no se crea.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted</code></pre>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="a19f9t a19f9d">
+<title id="a19f9t">Cómo llega cada secreto al pod</title>
+<desc id="a19f9d">Escribes el secreto en la terminal, kubectl lo guarda como Secret en el clúster, y el manifiesto que está en Git solo lo nombra. El pod lo recibe al arrancar.</desc>
+<defs><marker id="a19f9a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">Tú</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">lo escribes con read -s</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#a19f9a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">Secret</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">kubectl create secret</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#a19f9a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">Git</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">app.yaml lo nombra</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#a19f9a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">Pod</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">variable o pull secret</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.9.</b> El valor nunca pasa por Git ni por el pipeline. <code>read -rs</code> además lo deja fuera del historial de la terminal.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Secrets creados a mano en el clúster, con un token de un solo permiso.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Sealed Secrets, SOPS o External Secrets, que sí permiten versionar secretos cifrados o traerlos de un gestor: es lo que se usa en un equipo, y suma una pieza y una clave que cuidar. Hacer público el paquete en GHCR, que evita el token pero publica tu imagen.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un Secret de Kubernetes está en base64, no cifrado: quien puede leer Secrets del namespace lo ve. Y si recreas el clúster, hay que volver a crearlos.</dd></div>
+</dl>
+<h3 id="paso-manifiestos">Paso 7. Lo que corre en el clúster</h3>
+<p>Los otros tres archivos de <code>deploy/app/</code>. La base, la aplicación, y la lista que los junta.</p>
+<pre data-lang="yaml" data-file="deploy/app/postgres.yaml"><code>apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  clusterIP: None
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:18
+          env:
+            - name: POSTGRES_USER
+              value: encargos
+            - name: POSTGRES_DB
+              value: encargos
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: base
+                  key: password
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "encargos", "-h", "127.0.0.1"]
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            # Desde PostgreSQL 18 el volumen va aquí, no en .../data.
+            - name: datos
+              mountPath: /var/lib/postgresql
+  volumeClaimTemplates:
+    - metadata:
+        name: datos
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi</code></pre>
+<pre data-lang="yaml" data-file="deploy/app/app.yaml"><code>apiVersion: v1
+kind: Service
+metadata:
+  name: encargos
+spec:
+  type: LoadBalancer        # ServiceLB de k3s lo publica en el puerto 8080 del nodo
+  selector:
+    app: encargos
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: encargos
+spec:
+  replicas: 2
+  progressDeadlineSeconds: 120
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: encargos
+  template:
+    metadata:
+      labels:
+        app: encargos
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      imagePullSecrets:
+        - name: ghcr
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: encargos
+          image: encargos          # kustomize lo cambia por ghcr.io/...@sha256:...
+          env:
+            - name: DB_URL
+              value: jdbc:postgresql://postgres:5432/encargos
+            - name: DB_USER
+              value: encargos
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: base
+                  key: password
+          ports:
+            - containerPort: 8080
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: 8080 }
+            periodSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8080 }
+            periodSeconds: 10
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            requests:
+              cpu: 250m
+              memory: 384Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}</code></pre>
+<pre data-lang="yaml" data-file="deploy/app/kustomization.yaml"><code>apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: encargos
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - app.yaml
+# Las dos líneas de abajo las escribe el workflow. No las edites a mano.
+images:
+  - name: encargos
+    newName: ghcr.io/tu-usuario/a19-gitops
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000</code></pre>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 308" role="img" aria-labelledby="a19f10t a19f10d">
+<title id="a19f10t">Reemplazar un pod sin cortar</title>
+<desc id="a19f10d">El Deployment crea un pod nuevo y espera a que pase la readiness. Recién entonces saca el viejo del Service y le corre el preStop de 5 segundos; después llega el SIGTERM y el apagado ordenado termina los requests en curso.</desc>
+<defs><marker id="a19f10-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a19f10-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a19f10-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a19f10-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">Deployment</text>
+<path class="dg-frame" d="M70.0 40 V298"/>
+<rect class="dg-box" x="323.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="385.0" y="29" text-anchor="middle" style="font-size:13.5px">Pod nuevo</text>
+<path class="dg-frame" d="M385.0 40 V298"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">Pod viejo</text>
+<path class="dg-frame" d="M700.0 40 V298"/>
+<path class="dg-edge" d="M73.0 72 L380.0 72" marker-end="url(#a19f10-a)"/>
+<rect x="162.1" y="55" width="130.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="66" text-anchor="middle">crear (maxSurge 1)</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M382.0 106 L75.0 106" marker-end="url(#a19f10-r)"/>
+<rect x="178.6" y="89" width="97.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="100" text-anchor="middle">readiness 200</text>
+<path class="dg-edge" d="M73.0 140 L695.0 140" marker-end="url(#a19f10-a)"/>
+<rect x="276.7" y="123" width="216.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="134" text-anchor="middle">fuera del Service + preStop 5 s</text>
+<path class="dg-edge" d="M73.0 174 L695.0 174" marker-end="url(#a19f10-a)"/>
+<rect x="355.9" y="157" width="58.199999999999996" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="168" text-anchor="middle">SIGTERM</text>
+<rect x="446.0" y="194" width="244" height="24" rx="3" fill="var(--paper-3)" stroke="var(--rule-strong)"/>
+<text class="dg-tiny" x="456.0" y="210">termina lo que tiene, hasta 20 s</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M697.0 242 L75.0 242" marker-end="url(#a19f10-r)"/>
+<rect x="365.8" y="225" width="38.4" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="236" text-anchor="middle">sale</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.10.</b> Con <code>maxUnavailable: 0</code> nunca hay menos de dos pods atendiendo. <a href="a07-kubernetes.html#comprueba-sin-cuidados">A07</a> mide qué pasa cuando se quitan estas piezas.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd><code>strategy</code> con <code>maxUnavailable: 0</code>, readiness, <code>preStop</code> y <code>progressDeadlineSeconds: 120</code>, para que una versión que no arranca quede marcada como fallida. <code>readOnlyRootFilesystem</code> con un <code>emptyDir</code> en <code>/tmp</code>, que Tomcat necesita. En PostgreSQL 18 el volumen se monta en <code>/var/lib/postgresql</code> <span class="badge badge--doc">Documentado</span>.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Helm: para cuatro archivos, Kustomize, que viene dentro de <code>kubectl</code> y de Argo CD, alcanza y deja el YAML legible. Un operador de PostgreSQL como el de <a href="a07-kubernetes.html#paso-base">A07</a>: aquí la base no es el tema, y una sola instancia se cae con su pod.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Editar <code>kustomization.yaml</code> a mano. El digest de ceros es un marcador: hasta que el pipeline lo reemplace, los pods quedan en <code>ImagePullBackOff</code>.</dd></div>
+</dl>
+<h3 id="paso-argo">Paso 8. Argo CD, adentro y sin puertas</h3>
+<pre data-lang="bash"><code>kubectl create namespace argocd
+kubectl apply -n argocd --server-side --force-conflicts \
+  -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/manifests/install.yaml
+kubectl -n argocd rollout status deploy/argocd-server --timeout=300s
+
+# La contraseña inicial del usuario admin:
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d; echo
+# Deja esto abierto en otra terminal y entra a https://localhost:8443
+kubectl -n argocd port-forward svc/argocd-server 8443:443</code></pre>
+<p>El navegador avisa que el certificado es propio: es el que Argo CD genera al instalarse. Cambia la contraseña en <b>User Info</b> y borra el Secret inicial.</p>
+<pre data-lang="yaml" data-file="deploy/argocd/application.yaml"><code>apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: encargos
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/tu-usuario/a19-gitops.git
+    targetRevision: main
+    path: deploy/app
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: encargos
+  syncPolicy:
+    automated:
+      prune: true       # lo que borras de Git, se borra del clúster
+      selfHeal: true    # lo que cambias a mano, vuelve a lo que dice Git</code></pre>
+<p>Cambia <code>tu-usuario</code> por el tuyo. Todavía no apliques este archivo: primero el pipeline tiene que escribir el digest.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 160" role="img" aria-labelledby="a19f11t a19f11d">
+<title id="a19f11t">Empujar contra tirar</title>
+<desc id="a19f11d">En el modelo de empujar, el pipeline guarda un kubeconfig y necesita llegar al API del clúster desde internet. En el de tirar, un controlador dentro del clúster consulta Git y aplica; no hay nada que abrir ni credencial del clúster fuera de él.</desc>
+<defs><marker id="a19f11a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="128" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="128" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">Push (el pipeline entra)</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Pull (el clúster consulta)</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">El pipeline hace kubectl apply</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">Guarda un kubeconfig como secreto</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">El API tiene que ser alcanzable</text>
+<text class="dg-small" x="32" y="126" text-anchor="start">Un cambio a mano se queda</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">Argo CD dentro lee Git</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">Ninguna credencial sale del clúster</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">Solo conexiones de salida</text>
+<text class="dg-small" x="405" y="126" text-anchor="start">Un cambio a mano se revierte</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.11.</b> Es la razón por la que un clúster en tu máquina, detrás de tu router, puede recibir despliegues de GitHub.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Argo CD 3.6.7 instalado desde el manifiesto de su etiqueta, con <code>--server-side</code> porque algunos de sus CRD no caben en un <code>apply</code> normal <span class="badge badge--doc">Documentado</span>. <code>selfHeal</code> y <code>prune</code> encendidos: Git manda.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Un webhook de GitHub hacia Argo CD, que avisa al instante, pero exige exponerlo. Sin él, Argo CD consulta Git cada 120&#8239;s más hasta 60&#8239;s de variación por defecto <span class="badge badge--doc">Documentado</span>. Flux, el otro controlador de GitOps, sirve igual y no trae interfaz.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Dejar el <code>port-forward</code> con <code>--address 0.0.0.0</code>. Sin esa opción solo escucha en tu máquina.</dd></div>
+</dl>
+<h3 id="paso-digest">Paso 9. Cerrar el ciclo sin bucle</h3>
+<p>Falta que el pipeline escriba el digest. Añade al final de <code>ci.yml</code> el último job:</p>
+<pre data-lang="yaml"><code>  desplegar:
+    needs: imagen
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Anotar el digest en Git
+        env:
+          IMAGEN: ${{ needs.imagen.outputs.imagen }}
+          DIGEST: ${{ needs.imagen.outputs.digest }}
+        run: |
+          ARCHIVO=deploy/app/kustomization.yaml
+          sed -i -E "s|^(    newName: ).*|\1$IMAGEN|; s|^(    digest: ).*|\1$DIGEST|" "$ARCHIVO"
+          grep -q "digest: $DIGEST" "$ARCHIVO"
+          if git diff --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "deploy: ${GITHUB_SHA::7} como ${DIGEST::19}"
+          git pull --rebase origin main
+          git push origin main</code></pre>
+<details class="solution" data-toc="skip">
+<summary>Ver ci.yml completo, para copiar</summary>
+<div class="solution-body">
+<pre data-lang="yaml" data-file=".github/workflows/ci.yml"><code>name: ci
+
+on:
+  push:
+    branches: [main]
+    # El commit del digest solo toca deploy/: no vuelve a disparar la construcción.
+    paths-ignore: ["deploy/**", "**.md"]
+  pull_request:
+
+# Nada por defecto: cada job pide lo suyo.
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+      # Testcontainers usa el Docker del runner: no hay que declarar servicios.
+      - run: ./mvnw -B -ntp verify
+
+  imagen:
+    needs: pruebas
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      imagen: ${{ steps.publicar.outputs.imagen }}
+      digest: ${{ steps.publicar.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+      - run: ./mvnw -B -ntp -DskipTests package
+      - name: Construir
+        run: |
+          docker build --pull --build-arg GIT_SHA="$GITHUB_SHA" -t encargos:ci .
+      - name: Escanear antes de publicar
+        run: |
+          docker save encargos:ci -o imagen.tar
+          docker run --rm -v "$PWD:/trabajo:ro" aquasec/trivy:0.77.0 image \
+            --input /trabajo/imagen.tar --scanners vuln \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+      - name: Publicar en GHCR
+        id: publicar
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # GHCR solo admite nombres en minúsculas.
+          IMAGEN="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag encargos:ci "$IMAGEN:$GITHUB_SHA"
+          docker push "$IMAGEN:$GITHUB_SHA"
+          DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGEN:$GITHUB_SHA" | cut -d@ -f2)
+          echo "imagen=$IMAGEN" &gt;&gt; "$GITHUB_OUTPUT"
+          echo "digest=$DIGEST" &gt;&gt; "$GITHUB_OUTPUT"
+
+  desplegar:
+    needs: imagen
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Anotar el digest en Git
+        env:
+          IMAGEN: ${{ needs.imagen.outputs.imagen }}
+          DIGEST: ${{ needs.imagen.outputs.digest }}
+        run: |
+          ARCHIVO=deploy/app/kustomization.yaml
+          sed -i -E "s|^(    newName: ).*|\1$IMAGEN|; s|^(    digest: ).*|\1$DIGEST|" "$ARCHIVO"
+          grep -q "digest: $DIGEST" "$ARCHIVO"
+          if git diff --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "deploy: ${GITHUB_SHA::7} como ${DIGEST::19}"
+          git pull --rebase origin main
+          git push origin main</code></pre>
+</div>
+</details>
+<pre data-lang="bash"><code>git add .github deploy &amp;&amp; git commit -m "despliegue por GitOps" &amp;&amp; git push
+# Cuando los tres jobs estén en verde:
+git pull --rebase                      # baja el commit que hizo el bot
+grep -A2 "newName" deploy/app/kustomization.yaml
+kubectl apply -f deploy/argocd/application.yaml
+kubectl -n encargos rollout status deploy/encargos --timeout=300s
+curl -s localhost:8080/api/version; echo</code></pre>
+<p><code>/api/version</code> tiene que devolver el SHA del commit que empujaste (no el del bot) y el nombre de un pod.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 342" role="img" aria-labelledby="a19f12t a19f12d">
+<title id="a19f12t">Un push recorre el ciclo una sola vez</title>
+<desc id="a19f12d">Tu push dispara el workflow; el workflow escribe el digest con un commit que no dispara otro workflow; Argo CD ve el commit y aplica.</desc>
+<defs><marker id="a19f12-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a19f12-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a19f12-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a19f12-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">Tú</text>
+<path class="dg-frame" d="M70.0 40 V332"/>
+<rect class="dg-box" x="218.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="280.0" y="29" text-anchor="middle" style="font-size:13.5px">GitHub</text>
+<path class="dg-frame" d="M280.0 40 V332"/>
+<rect class="dg-box" x="428.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="490.0" y="29" text-anchor="middle" style="font-size:13.5px">Actions</text>
+<path class="dg-frame" d="M490.0 40 V332"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">Argo CD</text>
+<path class="dg-frame" d="M700.0 40 V332"/>
+<path class="dg-edge" d="M73.0 72 L275.0 72" marker-end="url(#a19f12-a)"/>
+<rect x="119.5" y="55" width="111.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="66" text-anchor="middle">push del código</text>
+<path class="dg-edge" style="stroke:var(--l-queue);stroke-dasharray:6 4" d="M283.0 106 L485.0 106" marker-end="url(#a19f12-q)"/>
+<rect x="342.7" y="89" width="84.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="100" text-anchor="middle">evento push</text>
+<path class="dg-edge" d="M487.0 140 L285.0 140" marker-end="url(#a19f12-a)"/>
+<rect x="322.9" y="123" width="124.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="134" text-anchor="middle">commit en deploy/</text>
+<rect x="500.0" y="160" width="202" height="24" rx="3" fill="var(--paper-3)" stroke="var(--rule-strong)"/>
+<text class="dg-tiny" x="510.0" y="176">ese commit no dispara nada</text>
+<path class="dg-edge" d="M697.0 208 L285.0 208" marker-end="url(#a19f12-a)"/>
+<rect x="444.4" y="191" width="91.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="490.0" y="202" text-anchor="middle">¿algo nuevo?</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M283.0 242 L695.0 242" marker-end="url(#a19f12-r)"/>
+<rect x="444.4" y="225" width="91.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="490.0" y="236" text-anchor="middle">digest nuevo</text>
+<path class="dg-edge" d="M700.0 268 h40 v14 h-38" marker-end="url(#a19f12-a)"/>
+<text class="dg-tiny" x="746.0" y="279">aplica</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.12.</b> Sin las dos protecciones, el commit del digest volvería a construir, que daría un digest nuevo, que haría otro commit, sin fin.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Dos cierres contra el bucle. Los eventos que provoca el <code>GITHUB_TOKEN</code> no lanzan workflows nuevos <span class="badge badge--doc">Documentado</span>, y <code>paths-ignore</code> deja fuera a <code>deploy/**</code> aunque un día el commit lo haga otro token. El grupo de <code>concurrency</code> hace que dos pushes seguidos no escriban a la vez.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Argo CD Image Updater, que mira el registro y escribe él: una pieza más con permiso de escritura en Git. Etiquetar <code>latest</code>: el manifiesto no cambiaría y Argo CD no tendría nada que aplicar.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Con la rama <code>main</code> protegida, el <code>git push</code> del bot se rechaza: en un equipo, el job abre un pull request en lugar de empujar. Y tu siguiente <code>push</code> falla si no hiciste <code>git pull --rebase</code> para traer el commit del bot.</dd></div>
+</dl>
+<h2 id="decisiones">Decisiones guiadas</h2>
+<div data-exercise="a19-gitops"></div>
+<h2 id="comprueba">Cómo comprobar que funciona</h2>
+<p>Estos resultados los llenas tú: la guía dice qué tiene que pasar, y tus tiempos dependen de tu máquina y de tu red.</p>
+<h3 id="comprueba-pruebas">Las pruebas</h3>
+<p><code>./mvnw verify</code> corre cuatro pruebas contra un PostgreSQL 18: el encargo que se crea y queda hecho, los dos 400, el 404, y la versión junto a la readiness. En Actions corren las mismas, sin cambiar nada.</p>
+<h3 id="comprueba-rollout">Desplegar con carga</h3>
+<pre data-lang="bash" data-file="scripts/vigilar.sh"><code>#!/usr/bin/env bash
+# Uso: bash scripts/vigilar.sh  (Ctrl+C para cortar)
+# Pregunta la versión dos veces por segundo y muestra quién contesta.
+while true; do
+  hora=$(date +%H:%M:%S)
+  salida=$(curl -s -m 2 -w ' %{http_code}' http://localhost:8080/api/version) || salida="sin respuesta"
+  echo "$hora $salida"
+  sleep 0.5
+done</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/encargos/EncargosSimulation.java"><code>package lab.encargos;
+
+import static io.gatling.javaapi.core.CoreDsl.StringBody;
+import static io.gatling.javaapi.core.CoreDsl.constantUsersPerSec;
+import static io.gatling.javaapi.core.CoreDsl.exec;
+import static io.gatling.javaapi.core.CoreDsl.scenario;
+import static io.gatling.javaapi.http.HttpDsl.http;
+import static io.gatling.javaapi.http.HttpDsl.status;
+
+import java.time.Duration;
+
+import io.gatling.javaapi.core.ScenarioBuilder;
+import io.gatling.javaapi.core.Simulation;
+import io.gatling.javaapi.http.HttpProtocolBuilder;
+
+public class EncargosSimulation extends Simulation {
+
+    private final int rps = Integer.getInteger("rps", 10);
+    private final int segundos = Integer.getInteger("seconds", 120);
+    private final int duracionMs = Integer.getInteger("duracionMs", 500);
+
+    // Sin conexiones compartidas: cada usuario abre la suya y el Service elige pod cada vez.
+    private final HttpProtocolBuilder protocolo = http
+            .baseUrl(System.getProperty("url", "http://localhost:8080"))
+            .contentTypeHeader("application/json");
+
+    private final ScenarioBuilder encargar = scenario("encargar").exec(
+            exec(http("POST encargo")
+                    .post("/api/encargos")
+                    .body(StringBody("{\"duracionMs\": " + duracionMs + "}"))
+                    .check(status().in(201, 202))));
+
+    {
+        setUp(encargar.injectOpen(constantUsersPerSec(rps).during(Duration.ofSeconds(segundos))))
+                .protocols(protocolo);
+    }
+}</code></pre>
+<p>En una terminal deja <code>bash scripts/vigilar.sh</code>. En otra, lanza la carga y, mientras corre, cambia algo del código (un texto en un log alcanza) y haz <code>push</code>. La carga dura lo suficiente para que el pipeline termine y Argo CD lo note:</p>
+<pre data-lang="bash"><code>./mvnw -q gatling:test -Drps=10 -Dseconds=600</code></pre>
+<p>Qué tiene que pasar: <code>vigilar.sh</code> muestra el commit viejo, un rato con los dos, y al final solo el nuevo; el informe de Gatling (<code>target/gatling/</code>) no tiene ningún KO. Si en esos 600&#8239;s el despliegue no llegó, pulsa <b>Refresh</b> en Argo CD.</p>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Tramo</th><th>Cómo medirlo</th><th>Tu tiempo</th></tr></thead>
+<tbody>
+<tr><td><code>push</code> a imagen publicada</td><td>La duración de los jobs en Actions</td><td></td></tr>
+<tr><td>Commit del digest a Argo CD</td><td>La hora del commit contra la de <i>Last sync</i></td><td></td></tr>
+<tr><td>Primer pod nuevo a último pod viejo fuera</td><td><code>vigilar.sh</code></td><td></td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="comprueba-roja">Falla: una prueba en rojo</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="a19f13t a19f13d">
+<title id="a19f13t">Una prueba roja detiene la cadena</title>
+<desc id="a19f13d">El job de pruebas falla, así que el de imagen y el de desplegar quedan sin correr y el clúster sigue igual.</desc>
+<defs><marker id="a19f13a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">pruebas</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">falla</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#a19f13a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">imagen</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">no corre</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#a19f13a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">desplegar</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">no corre</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#a19f13a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">clúster</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">sigue la versión</text>
+<text class="dg-tiny" x="673.75" y="81" text-anchor="middle">anterior</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.13.</b> <code>needs:</code> es la compuerta: un job no arranca si el anterior no terminó bien.</figcaption>
+</figure>
+<p><b>Provócala.</b> En <code>EncargoController</code> cambia <code>ResponseEntity.created(…)</code> por <code>ResponseEntity.ok()</code>, con su <code>Location</code> fuera, y haz <code>push</code> sin correr las pruebas.</p>
+<p><b>Qué tiene que pasar.</b> <code>pruebas</code> en rojo, con la aserción que esperaba 201 y recibió 200; <code>imagen</code> y <code>desplegar</code> en gris; ningún commit del bot y ningún cambio en Argo CD. Deshazlo con <code>git revert HEAD</code> y <code>push</code>.</p>
+<h3 id="comprueba-cve">Falla: una dependencia vulnerable</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 240" role="img" aria-labelledby="a19f14t a19f14d">
+<title id="a19f14t">Trivy corta antes del push</title>
+<desc id="a19f14d">Las pruebas pasan, la imagen se construye, Trivy encuentra un CVE crítico con arreglo y termina con código 1: el push no ocurre.</desc>
+<defs><marker id="a19f14-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a19f14-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a19f14-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a19f14-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">pruebas</text>
+<path class="dg-frame" d="M70.0 40 V230"/>
+<rect class="dg-box" x="218.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="280.0" y="29" text-anchor="middle" style="font-size:13.5px">imagen</text>
+<path class="dg-frame" d="M280.0 40 V230"/>
+<rect class="dg-box" x="428.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="490.0" y="29" text-anchor="middle" style="font-size:13.5px">Trivy</text>
+<path class="dg-frame" d="M490.0 40 V230"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">GHCR</text>
+<path class="dg-frame" d="M700.0 40 V230"/>
+<path class="dg-edge" d="M73.0 72 L275.0 72" marker-end="url(#a19f14-a)"/>
+<rect x="152.5" y="55" width="45.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="66" text-anchor="middle">verde</text>
+<path class="dg-edge" d="M283.0 106 L485.0 106" marker-end="url(#a19f14-a)"/>
+<rect x="346.0" y="89" width="78.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="100" text-anchor="middle">imagen.tar</text>
+<path class="dg-edge" style="stroke:var(--fail)" d="M487.0 140 L285.0 140" marker-end="url(#a19f14-f)"/>
+<rect x="319.6" y="123" width="130.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="134" text-anchor="middle">CRITICAL: salida 1</text>
+<path d="M20 172 H750" stroke="var(--fail)" stroke-width="1.2" stroke-dasharray="6 5"/>
+<rect x="235.0" y="161" width="300" height="22" rx="3" fill="var(--paper-sunk)"/>
+<text class="dg-small" x="385.0" y="176" text-anchor="middle" style="fill:var(--fail)">no hay push: GHCR no cambia</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.14.</b> Las pruebas no ven una dependencia vulnerable: la aplicación funciona igual. Por eso el escaneo es otra compuerta.</figcaption>
+</figure>
+<p><b>Provócala.</b> Agrega al <code>pom.xml</code>, dentro de <code>&lt;dependencies&gt;</code>, una versión de Log4j afectada por Log4Shell, CVE-2021-44228 <span class="badge badge--doc">Documentado</span>. No la uses en ningún otro lado ni la dejes:</p>
+<pre data-lang="xml"><code>&lt;dependency&gt;
+  &lt;groupId&gt;org.apache.logging.log4j&lt;/groupId&gt;
+  &lt;artifactId&gt;log4j-core&lt;/artifactId&gt;
+  &lt;version&gt;2.14.1&lt;/version&gt;
+&lt;/dependency&gt;</code></pre>
+<p><b>Qué tiene que pasar.</b> <code>pruebas</code> en verde; <code>imagen</code> en rojo en "Escanear antes de publicar", con <code>log4j-core</code> en la tabla, su versión instalada y la que lo arregla; GHCR sin una etiqueta nueva. Deshazlo con <code>git revert HEAD</code>.</p>
+<h3 id="comprueba-mano">Falla: un cambio hecho a mano</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 160" role="img" aria-labelledby="a19f15t a19f15d">
+<title id="a19f15t">Quién gana: el clúster o Git</title>
+<desc id="a19f15d">Un kubectl scale cambia el clúster, Argo CD detecta que difiere de Git y lo vuelve a dejar como estaba.</desc>
+<defs><marker id="a19f15a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="128" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="128" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">Cambias a mano</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Argo CD corrige</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">kubectl scale --replicas=5</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">El clúster tiene 5 pods</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">Git sigue diciendo 2</text>
+<text class="dg-small" x="32" y="126" text-anchor="start">Argo CD: OutOfSync</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">selfHeal aplica lo de Git</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">Vuelven a ser 2</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">El cambio no queda en ningún lado</text>
+<text class="dg-small" x="405" y="126" text-anchor="start">Para que quede: un commit</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.15.</b> Con <code>selfHeal</code>, lo que no está en Git no dura. En una emergencia esto sorprende: primero se desactiva la sincronización automática.</figcaption>
+</figure>
+<p><b>Provócala.</b></p>
+<pre data-lang="bash"><code>kubectl -n encargos scale deploy/encargos --replicas=5
+kubectl -n encargos get deploy encargos -w      # Ctrl+C cuando vuelva a 2
+
+kubectl -n encargos delete service encargos
+kubectl -n encargos get service -w</code></pre>
+<p><b>Qué tiene que pasar.</b> Los pods extra empiezan a crearse y se van; el Service borrado vuelve a aparecer. Anota cuánto tardó cada cosa. Los Secrets que creaste a mano no se tocan: Argo CD solo borra lo que él aplicó.</p>
+<h3 id="comprueba-readiness">Falla: una versión que nunca está lista</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 274" role="img" aria-labelledby="a19f16t a19f16d">
+<title id="a19f16t">Un rollout trabado no corta el servicio</title>
+<desc id="a19f16d">El pod nuevo nunca pasa la readiness, los dos viejos siguen atendiendo, a los 120 segundos el Deployment queda como fallido y Argo CD como Degraded; un git revert vuelve al manifiesto anterior.</desc>
+<defs><marker id="a19f16-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a19f16-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a19f16-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a19f16-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">Argo CD</text>
+<path class="dg-frame" d="M70.0 40 V264"/>
+<rect class="dg-box" x="218.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="280.0" y="29" text-anchor="middle" style="font-size:13.5px">Pod nuevo</text>
+<path class="dg-frame" d="M280.0 40 V264"/>
+<rect class="dg-box" x="428.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="490.0" y="29" text-anchor="middle" style="font-size:13.5px">2 pods viejos</text>
+<path class="dg-frame" d="M490.0 40 V264"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">Clientes</text>
+<path class="dg-frame" d="M700.0 40 V264"/>
+<path class="dg-edge" d="M73.0 72 L275.0 72" marker-end="url(#a19f16-a)"/>
+<rect x="116.2" y="55" width="117.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="66" text-anchor="middle">aplica el cambio</text>
+<path class="dg-edge" style="stroke:var(--fail)" d="M277.0 106 L75.0 106" marker-end="url(#a19f16-f)"/>
+<rect x="126.1" y="89" width="97.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="100" text-anchor="middle">readiness 404</text>
+<path class="dg-edge" d="M697.0 140 L495.0 140" marker-end="url(#a19f16-a)"/>
+<rect x="532.9" y="123" width="124.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="595.0" y="134" text-anchor="middle">siguen atendiendo</text>
+<rect x="80.0" y="160" width="125" height="24" rx="3" fill="var(--paper-3)" stroke="var(--rule-strong)"/>
+<text class="dg-tiny" x="90.0" y="176">120 s: Degraded</text>
+<path class="dg-edge" d="M73.0 208 L275.0 208" marker-end="url(#a19f16-a)"/>
+<rect x="99.7" y="191" width="150.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="202" text-anchor="middle">git revert: se retira</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.16.</b> <code>maxUnavailable: 0</code> convierte una versión rota en un despliegue detenido, no en una caída.</figcaption>
+</figure>
+<p><b>Provócala.</b> En <code>deploy/app/app.yaml</code> escribe mal la ruta de la readiness (<code>/actuator/health/readyness</code>), haz commit y <code>push</code>. Como solo cambia <code>deploy/</code>, el workflow no corre: Argo CD lo aplica directo.</p>
+<p><b>Qué tiene que pasar.</b> Tres pods, uno sin estar listo; <code>vigilar.sh</code> sigue contestando con el commit anterior; pasados 120&#8239;s, la aplicación queda <i>Progressing</i> primero y <i>Degraded</i> después.</p>
+<pre data-lang="bash"><code>kubectl -n encargos get pods
+kubectl -n encargos describe pod -l app=encargos | grep "Readiness probe failed" | tail -1
+git revert --no-edit HEAD &amp;&amp; git push</code></pre>
+<p>Con el <i>rollback</i> de la interfaz de Argo CD no alcanza: con sincronización automática no se permite <span class="badge badge--doc">Documentado</span>, y aunque se permitiera, Git seguiría diciendo lo roto. <code>git revert</code> deja el arreglo escrito. Para volver a una imagen anterior es lo mismo: revierte el commit del bot.</p>
+<p>El otro caso, una versión <b>sin</b> readiness, es peor porque no se nota en el despliegue: Kubernetes da por listo un pod que todavía está arrancando. Está medido en <a href="a07-kubernetes.html#comprueba-sin-cuidados">A07</a>.</p>
+<h2 id="hilos">La versión con hilos</h2>
+<p>El paso a paso hace el trabajo dentro del request. Ahora el <code>POST</code> guarda el encargo, responde 202, y unos <b>trabajadores</b> en hilos virtuales lo toman de la tabla. El cliente ya no espera, pero aparece un problema nuevo: el apagado ordenado de Tomcat cuida los requests, y este trabajo ya no está dentro de ninguno. Si el pod se apaga, hay que terminarlo o devolverlo. La teoría de apagar conexiones en curso está en <a href="../modules/m03-balanceo-gateways.html#health">M03</a>.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 308" role="img" aria-labelledby="a19f17t a19f17d">
+<title id="a19f17t">Apagar con trabajo en vuelo</title>
+<desc id="a19f17d">Al llegar el SIGTERM, el despachador deja de tomar encargos; los que están en curso tienen un plazo para terminar; los que no alcanzan se interrumpen y vuelven a pendiente, donde otro pod los toma.</desc>
+<defs><marker id="a19f17-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a19f17-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a19f17-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a19f17-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">Kubernetes</text>
+<path class="dg-frame" d="M70.0 40 V298"/>
+<rect class="dg-box" x="218.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="280.0" y="29" text-anchor="middle" style="font-size:13.5px">Pod que se va</text>
+<path class="dg-frame" d="M280.0 40 V298"/>
+<rect class="dg-box" x="428.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="490.0" y="29" text-anchor="middle" style="font-size:13.5px">PostgreSQL</text>
+<path class="dg-frame" d="M490.0 40 V298"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">Otro pod</text>
+<path class="dg-frame" d="M700.0 40 V298"/>
+<path class="dg-edge" d="M73.0 72 L275.0 72" marker-end="url(#a19f17-a)"/>
+<rect x="116.2" y="55" width="117.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="66" text-anchor="middle">preStop, SIGTERM</text>
+<rect x="290.0" y="92" width="97" height="24" rx="3" fill="var(--paper-3)" stroke="var(--rule-strong)"/>
+<text class="dg-tiny" x="300.0" y="108">no toma más</text>
+<path class="dg-edge" d="M283.0 140 L485.0 140" marker-end="url(#a19f17-a)"/>
+<rect x="303.1" y="123" width="163.79999999999998" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="134" text-anchor="middle">los que terminan: hecho</text>
+<path class="dg-edge" style="stroke:var(--l-queue);stroke-dasharray:6 4" d="M283.0 174 L485.0 174" marker-end="url(#a19f17-q)"/>
+<rect x="296.5" y="157" width="177.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="168" text-anchor="middle">fuera de plazo: pendiente</text>
+<path class="dg-edge" d="M697.0 208 L495.0 208" marker-end="url(#a19f17-a)"/>
+<rect x="565.9" y="191" width="58.199999999999996" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="595.0" y="202" text-anchor="middle">tomar()</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M493.0 242 L695.0 242" marker-end="url(#a19f17-r)"/>
+<rect x="526.3" y="225" width="137.39999999999998" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="595.0" y="236" text-anchor="middle">el encargo devuelto</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.17.</b> El encargo vive en la base, no en la memoria del pod: por eso se puede soltar.</figcaption>
+</figure>
+<p>Cambian dos archivos y llegan tres nuevos. El <code>application.yaml</code> no cambia: los ajustes de los trabajadores tienen sus valores por defecto en el código.</p>
+<pre data-lang="java" data-file="src/main/java/lab/encargos/EncargoRepository.java"><code>package lab.encargos;
+
+import java.time.Duration;
+import java.util.Optional;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class EncargoRepository {
+
+    private static final String COLUMNAS = "id, duracion_ms, estado, tomado_por";
+
+    private final JdbcClient jdbc;
+
+    public EncargoRepository(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public Encargo encolar(int duracionMs) {
+        return jdbc.sql("""
+                INSERT INTO encargos (duracion_ms, estado)
+                VALUES (?, 'pendiente')
+                RETURNING %s""".formatted(COLUMNAS))
+                .param(duracionMs)
+                .query(Encargo.class)
+                .single();
+    }
+
+    /** Toma el pendiente más viejo que nadie más esté tomando en este momento. */
+    public Optional&lt;Encargo&gt; tomar(String pod) {
+        return jdbc.sql("""
+                UPDATE encargos SET estado = 'en_curso', tomado_por = ?, tomado_en = now()
+                WHERE id = (SELECT id FROM encargos
+                            WHERE estado = 'pendiente'
+                            ORDER BY id
+                            LIMIT 1
+                            FOR UPDATE SKIP LOCKED)
+                RETURNING %s""".formatted(COLUMNAS))
+                .param(pod)
+                .query(Encargo.class)
+                .optional();
+    }
+
+    /** Solo termina quien todavía lo tiene: devuelve 0 si se lo quitaron. */
+    public int terminar(long id, String pod) {
+        return jdbc.sql("""
+                UPDATE encargos SET estado = 'hecho', terminado_en = now()
+                WHERE id = ? AND estado = 'en_curso' AND tomado_por = ?""")
+                .params(id, pod)
+                .update();
+    }
+
+    public int soltar(long id, String pod) {
+        return jdbc.sql("""
+                UPDATE encargos SET estado = 'pendiente', tomado_por = NULL, tomado_en = NULL
+                WHERE id = ? AND estado = 'en_curso' AND tomado_por = ?""")
+                .params(id, pod)
+                .update();
+    }
+
+    /** Para los pods que murieron sin soltar: SIGKILL, falta de memoria, un nodo caído. */
+    public int recuperar(Duration sinNoticias) {
+        return jdbc.sql("""
+                UPDATE encargos SET estado = 'pendiente', tomado_por = NULL, tomado_en = NULL
+                WHERE estado = 'en_curso' AND tomado_en &lt; now() - make_interval(secs =&gt; ?)""")
+                .param((double) sinNoticias.toSeconds())
+                .update();
+    }
+
+    public Optional&lt;Encargo&gt; buscar(long id) {
+        return jdbc.sql("SELECT " + COLUMNAS + " FROM encargos WHERE id = ?")
+                .param(id)
+                .query(Encargo.class)
+                .optional();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/encargos/EncargoController.java"><code>package lab.encargos;
+
+import java.net.URI;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class EncargoController {
+
+    public record Nuevo(@Min(1) @Max(10000) int duracionMs) {
+    }
+
+    private final EncargoRepository encargos;
+
+    public EncargoController(EncargoRepository encargos) {
+        this.encargos = encargos;
+    }
+
+    @PostMapping("/api/encargos")
+    public ResponseEntity&lt;Encargo&gt; crear(@Valid @RequestBody Nuevo nuevo) {
+        // Se guarda y se responde. El trabajo lo hace quien lo tome.
+        Encargo encargo = encargos.encolar(nuevo.duracionMs());
+        return ResponseEntity.accepted()
+                .location(URI.create("/api/encargos/" + encargo.id()))
+                .body(encargo);
+    }
+
+    @GetMapping("/api/encargos/{id}")
+    public ResponseEntity&lt;Encargo&gt; buscar(@PathVariable long id) {
+        return ResponseEntity.of(encargos.buscar(id));
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/encargos/Tarea.java"><code>package lab.encargos;
+
+/** El trabajo en sí, aparte para que las pruebas pongan el suyo. */
+public interface Tarea {
+    void hacer(Encargo encargo) throws InterruptedException;
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/encargos/EsperaTarea.java"><code>package lab.encargos;
+
+import org.springframework.stereotype.Component;
+
+@Component
+public class EsperaTarea implements Tarea {
+    @Override
+    public void hacer(Encargo encargo) throws InterruptedException {
+        Thread.sleep(encargo.duracionMs());
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/encargos/Trabajadores.java"><code>package lab.encargos;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.SmartLifecycle;
+import org.springframework.stereotype.Component;
+
+@Component
+public class Trabajadores implements SmartLifecycle {
+
+    private static final Logger log = LoggerFactory.getLogger(Trabajadores.class);
+    private static final Duration PAUSA = Duration.ofMillis(200);
+
+    private final EncargoRepository encargos;
+    private final Tarea tarea;
+    private final String pod;
+    private final Duration plazoApagado;
+    private final Duration sinNoticias;
+    private final boolean activos;
+    private final Semaphore libres;
+
+    private ExecutorService hilos;
+    private Thread despachador;
+    private volatile boolean corriendo;
+
+    public Trabajadores(EncargoRepository encargos, Tarea tarea,
+                        @Value("${HOSTNAME:local}") String pod,
+                        @Value("${app.trabajadores.cuantos:8}") int cuantos,
+                        @Value("${app.trabajadores.plazo-apagado:12s}") Duration plazoApagado,
+                        @Value("${app.trabajadores.sin-noticias:30s}") Duration sinNoticias,
+                        @Value("${app.trabajadores.activos:true}") boolean activos) {
+        this.encargos = encargos;
+        this.tarea = tarea;
+        this.pod = pod;
+        this.libres = new Semaphore(cuantos);
+        this.plazoApagado = plazoApagado;
+        this.sinNoticias = sinNoticias;
+        this.activos = activos;
+    }
+
+    @Override
+    public void start() {
+        if (!activos) {
+            return;
+        }
+        hilos = Executors.newVirtualThreadPerTaskExecutor();
+        corriendo = true;
+        despachador = Thread.ofVirtual().name("despachador").start(this::despachar);
+    }
+
+    private void despachar() {
+        Instant proximaRecuperacion = Instant.now();
+        while (corriendo) {
+            boolean permiso = false;
+            try {
+                if (Instant.now().isAfter(proximaRecuperacion)) {
+                    encargos.recuperar(sinNoticias);
+                    proximaRecuperacion = Instant.now().plusSeconds(5);
+                }
+                permiso = libres.tryAcquire(PAUSA.toMillis(), TimeUnit.MILLISECONDS);
+                if (!permiso || !corriendo) {
+                    continue;
+                }
+                Optional&lt;Encargo&gt; tomado = encargos.tomar(pod);
+                if (tomado.isPresent()) {
+                    Encargo encargo = tomado.get();
+                    hilos.submit(() -&gt; atender(encargo));
+                    permiso = false; // ahora lo devuelve atender()
+                } else {
+                    Thread.sleep(PAUSA);
+                }
+            } catch (InterruptedException e) {
+                return;
+            } catch (RuntimeException e) {
+                log.warn("no se pudo tomar un encargo: {}", e.getMessage());
+                pausar();
+            } finally {
+                if (permiso) {
+                    libres.release();
+                }
+            }
+        }
+    }
+
+    private void atender(Encargo encargo) {
+        try {
+            tarea.hacer(encargo);
+            encargos.terminar(encargo.id(), pod);
+        } catch (InterruptedException e) {
+            log.info("apagado: suelto el encargo {}", encargo.id());
+            encargos.soltar(encargo.id(), pod);
+            Thread.currentThread().interrupt();
+        } catch (RuntimeException e) {
+            log.warn("el encargo {} falló: {}", encargo.id(), e.getMessage());
+            encargos.soltar(encargo.id(), pod);
+        } finally {
+            libres.release();
+        }
+    }
+
+    private void pausar() {
+        try {
+            Thread.sleep(Duration.ofSeconds(1));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Override
+    public void stop() {
+        if (!corriendo) {
+            return;
+        }
+        corriendo = false;
+        try {
+            // Sin interrumpir: si está en medio de un tomar(), que termine y lo entregue.
+            despachador.join();
+            hilos.shutdown();
+            if (!hilos.awaitTermination(plazoApagado.toMillis(), TimeUnit.MILLISECONDS)) {
+                log.warn("se acabó el plazo de apagado: interrumpo lo que queda");
+                hilos.shutdownNow();
+                hilos.awaitTermination(3, TimeUnit.SECONDS);
+            }
+        } catch (InterruptedException e) {
+            hilos.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Override
+    public boolean isRunning() {
+        return corriendo;
+    }
+}</code></pre>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 160" role="img" aria-labelledby="a19f18t a19f18d">
+<title id="a19f18t">Dos trabajadores piden a la vez</title>
+<desc id="a19f18d">Con un SELECT y después un UPDATE, dos trabajadores pueden leer la misma fila y hacer el mismo encargo. Con FOR UPDATE SKIP LOCKED, el segundo se salta la fila bloqueada y toma la siguiente.</desc>
+<defs><marker id="a19f18a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="128" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="128" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">Leer y después escribir</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">SKIP LOCKED</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">A y B hacen SELECT: fila 7</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">A hace UPDATE de la 7</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">B hace UPDATE de la 7</text>
+<text class="dg-small" x="32" y="126" text-anchor="start">El encargo se hace dos veces</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">A bloquea la 7 al elegirla</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">B la ve bloqueada: la salta</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">B toma la 8</text>
+<text class="dg-small" x="405" y="126" text-anchor="start">Cada encargo, un trabajador</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.18.</b> <code>FOR UPDATE SKIP LOCKED</code> convierte una tabla en una cola sin que nadie espere a nadie <span class="badge badge--doc">Documentado</span>.</figcaption>
+</figure>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 150" role="img" aria-labelledby="a19f19t a19f19d">
+<title id="a19f19t">El presupuesto de apagado del pod</title>
+<desc id="a19f19d">De los 45 segundos del pod, 5 son del preStop, hasta 12 de los trabajadores, hasta 3 para devolver lo interrumpido y hasta 20 de la fase web.</desc>
+<defs><marker id="a19f19a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">preStop</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">5 s</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#a19f19a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">Trabajadores</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">hasta 12 s</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#a19f19a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">Devolver</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">hasta 3 s</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#a19f19a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">Tomcat</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">hasta 20 s</text>
+<text class="dg-small" x="20" y="134" text-anchor="start">5 + 12 + 3 + 20 = 40 s, por debajo de terminationGracePeriodSeconds: 45.</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.19.</b> Si la suma pasa de 45&#8239;s, llega el SIGKILL y no se suelta nada. Los trabajadores se detienen antes que el servidor web porque su fase de <code>SmartLifecycle</code> es la más alta.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Un despachador que toma un encargo solo si hay un permiso del <code>Semaphore</code>, y un hilo virtual por encargo. <code>stop()</code> no interrumpe al despachador, para que no quede un encargo tomado y sin dueño; interrumpe los trabajos solo al vencer el plazo. <code>terminar</code> y <code>soltar</code> llevan <code>AND tomado_por = ?</code>.</dd></div>
+<div><dt>Lo que descartas</dt><dd><code>@Async</code> con su pool por defecto, que no sabe de la base: lo que está en su cola muere con el proceso. Guardar la cola en memoria, por lo mismo.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un SIGKILL o falta de memoria no ejecutan <code>stop()</code>: para eso está <code>recuperar()</code>, que devuelve lo que lleva 30&#8239;s sin terminar. Ese plazo tiene que ser mayor que el trabajo más largo, o se hará dos veces. Y un encargo que siempre falla vuelve para siempre: faltaría contar intentos y apartarlo.</dd></div>
+</dl>
+<h3 id="hilos-fallas">Las fallas, en JUnit</h3>
+<p>Reemplaza <code>EncargoApiTest</code>, que ahora espera un 202 y pregunta hasta verlo hecho, y agrega <code>TrabajadoresTest</code>. Sin servidor ni clúster: cada prueba arma sus trabajadores con una <code>Tarea</code> que controla con un <code>CountDownLatch</code>.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="a19f20t a19f20d">
+<title id="a19f20t">Cómo se controla el tiempo en la prueba</title>
+<desc id="a19f20d">La tarea avisa que entró con un latch, la prueba llama a stop en otro hilo, comprueba que no volvió, suelta la tarea y comprueba que entonces sí termina.</desc>
+<defs><marker id="a19f20a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">entraron</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">la tarea avisa</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#a19f20a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">stop()</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">en otro hilo</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#a19f20a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">aún no vuelve</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">get con timeout</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#a19f20a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">seguir</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">y todo queda hecho</text>
+</svg>
+</div>
+<figcaption><b>Figura A19.20.</b> Ningún <code>sleep</code> decide el resultado: los latches fijan el orden, y los timeouts solo evitan que un error deje la prueba colgada.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/test/java/lab/encargos/TrabajadoresTest.java"><code>package lab.encargos;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
+
+// Sin los trabajadores de la aplicación: cada prueba arma los suyos.
+@SpringBootTest(properties = "app.trabajadores.activos=false")
+@Import(TestcontainersConfig.class)
+@Timeout(60)
+class TrabajadoresTest {
+
+    @Autowired
+    EncargoRepository encargos;
+
+    @Autowired
+    JdbcClient jdbc;
+
+    @BeforeEach
+    void vaciar() {
+        jdbc.sql("DELETE FROM encargos").update();
+    }
+
+    private long cuantos(String estado) {
+        return jdbc.sql("SELECT count(*) FROM encargos WHERE estado = ?")
+                .param(estado).query(Long.class).single();
+    }
+
+    private Trabajadores trabajadores(Tarea tarea, Duration plazo) {
+        return new Trabajadores(encargos, tarea, "prueba", 4, plazo, Duration.ofSeconds(60), true);
+    }
+
+    @Test
+    void nadieTomaElMismoEncargoDosVeces() throws Exception {
+        for (int i = 0; i &lt; 100; i++) {
+            encargos.encolar(1);
+        }
+        var salida = new CyclicBarrier(8);
+        List&lt;Long&gt; tomados = new ArrayList&lt;&gt;();
+        try (var hilos = Executors.newFixedThreadPool(8)) {
+            List&lt;Future&lt;List&lt;Long&gt;&gt;&gt; resultados = new ArrayList&lt;&gt;();
+            for (int i = 0; i &lt; 8; i++) {
+                String pod = "pod-" + i;
+                resultados.add(hilos.submit(() -&gt; {
+                    salida.await(10, TimeUnit.SECONDS);
+                    var mios = new ArrayList&lt;Long&gt;();
+                    for (var e = encargos.tomar(pod); e.isPresent(); e = encargos.tomar(pod)) {
+                        mios.add(e.get().id());
+                    }
+                    return mios;
+                }));
+            }
+            for (var resultado : resultados) {
+                tomados.addAll(resultado.get(30, TimeUnit.SECONDS));
+            }
+        }
+        assertThat(tomados).hasSize(100).doesNotHaveDuplicates();
+    }
+
+    @Test
+    void elApagadoEsperaLoQueEstaEnVuelo() throws Exception {
+        for (int i = 0; i &lt; 3; i++) {
+            encargos.encolar(1);
+        }
+        var entraron = new CountDownLatch(3);
+        var seguir = new CountDownLatch(1);
+        var t = trabajadores(e -&gt; {
+            entraron.countDown();
+            seguir.await();
+        }, Duration.ofSeconds(20));
+        t.start();
+        assertThat(entraron.await(10, TimeUnit.SECONDS)).isTrue();
+
+        var apagado = CompletableFuture.runAsync(t::stop);
+        assertThatThrownBy(() -&gt; apagado.get(500, TimeUnit.MILLISECONDS))
+                .isInstanceOf(TimeoutException.class);
+
+        seguir.countDown();
+        apagado.get(10, TimeUnit.SECONDS);
+        assertThat(cuantos("hecho")).isEqualTo(3);
+    }
+
+    @Test
+    void siSeAcabaElPlazoElEncargoVuelveALaCola() throws Exception {
+        for (int i = 0; i &lt; 3; i++) {
+            encargos.encolar(1);
+        }
+        var entraron = new CountDownLatch(3);
+        var nunca = new CountDownLatch(1);
+        var t = trabajadores(e -&gt; {
+            entraron.countDown();
+            nunca.await();
+        }, Duration.ofMillis(300));
+        t.start();
+        assertThat(entraron.await(10, TimeUnit.SECONDS)).isTrue();
+
+        t.stop();
+
+        assertThat(cuantos("pendiente")).isEqualTo(3);
+        assertThat(cuantos("en_curso")).isZero();
+    }
+
+    @Test
+    void unEncargoHuerfanoSeRecuperaYElPodViejoYaNoLoPuedeTerminar() {
+        long id = encargos.encolar(1).id();
+        encargos.tomar("muerto");
+        jdbc.sql("UPDATE encargos SET tomado_en = now() - interval '5 minutes'").update();
+
+        assertThat(encargos.recuperar(Duration.ofSeconds(30))).isEqualTo(1);
+        assertThat(encargos.terminar(id, "muerto")).isZero();
+        assertThat(cuantos("pendiente")).isEqualTo(1);
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/encargos/EncargoApiTest.java"><code>package lab.encargos;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.time.Instant;
+
+import org.junit.jupiter.api.Test;
+
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(TestcontainersConfig.class)
+class EncargoApiTest {
+
+    @LocalServerPort
+    int puerto;
+
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    private HttpResponse&lt;String&gt; pedir(String metodo, String ruta, String json) throws Exception {
+        var cuerpo = json == null ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofString(json);
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + puerto + ruta))
+                .header("Content-Type", "application/json")
+                .method(metodo, cuerpo)
+                .build();
+        return http.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void aceptaUnEncargoYLoTermina() throws Exception {
+        var aceptado = pedir("POST", "/api/encargos", "{\"duracionMs\": 20}");
+        assertThat(aceptado.statusCode()).isEqualTo(202);
+        String donde = aceptado.headers().firstValue("Location").orElseThrow();
+
+        var limite = Instant.now().plus(Duration.ofSeconds(10));
+        var cuerpo = pedir("GET", donde, null).body();
+        while (!cuerpo.contains("\"estado\":\"hecho\"") &amp;&amp; Instant.now().isBefore(limite)) {
+            Thread.sleep(50);
+            cuerpo = pedir("GET", donde, null).body();
+        }
+        assertThat(cuerpo).contains("\"estado\":\"hecho\"");
+    }
+
+    @Test
+    void rechazaUnaDuracionFueraDeRango() throws Exception {
+        assertThat(pedir("POST", "/api/encargos", "{\"duracionMs\": 0}").statusCode()).isEqualTo(400);
+        assertThat(pedir("POST", "/api/encargos", "{\"duracionMs\": 10001}").statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void unEncargoQueNoExisteEs404() throws Exception {
+        assertThat(pedir("GET", "/api/encargos/999999", null).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void diceSuVersionYEstaListo() throws Exception {
+        assertThat(pedir("GET", "/api/version", null).body()).contains("\"commit\":\"local\"");
+        assertThat(pedir("GET", "/actuator/health/readiness", null).statusCode()).isEqualTo(200);
+    }
+}</code></pre>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Prueba</th><th>La falla que provoca</th><th>Si quitas…</th></tr></thead>
+<tbody>
+<tr><td><code>nadieTomaElMismoEncargoDosVeces</code></td><td>8 hilos salen juntos con un <code>CyclicBarrier</code> por 100 encargos.</td><td><code>FOR UPDATE SKIP LOCKED</code> puede haber repetidos.</td></tr>
+<tr><td><code>elApagadoEsperaLoQueEstaEnVuelo</code></td><td><code>stop()</code> con tres trabajos dentro.</td><td><code>awaitTermination</code>, y <code>stop()</code> vuelve antes de tiempo.</td></tr>
+<tr><td><code>siSeAcabaElPlazo…</code></td><td>Trabajos que no terminan nunca.</td><td>el <code>soltar</code> del <code>catch</code>, y quedan <code>en_curso</code>.</td></tr>
+<tr><td><code>unEncargoHuerfanoSeRecupera…</code></td><td>Un pod que murió hace 5 minutos.</td><td><code>AND tomado_por = ?</code>, y el muerto pisa al nuevo.</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>./mvnw verify</code> tiene que correr ocho pruebas. Haz <code>push</code> y repite el despliegue con carga. Para ver cada final del apagado, lanza encargos largos y despliega mientras corren:</p>
+<pre data-lang="bash"><code>for i in $(seq 1 16); do
+  curl -s -o /dev/null -X POST localhost:8080/api/encargos -H 'Content-Type: application/json' -d '{"duracionMs": 10000}'
+done
+kubectl -n encargos rollout restart deploy/encargos
+kubectl -n encargos logs -l app=encargos -f | grep -i "apagado\|plazo"</code></pre>
+<p>Con el plazo de 12&#8239;s y trabajos de 10&#8239;s, todos tienen que terminar. Para ver las devoluciones, agrega a <code>app.yaml</code> la variable <code>APP_TRABAJADORES_PLAZOAPAGADO</code> con <code>1s</code>, por Git, y repite: ahora aparecen los "suelto el encargo" y otro pod los termina. El <code>rollout restart</code> lo admite Argo CD porque solo agrega una anotación que Git no declara <span class="badge badge--ref">Diseño de referencia</span>.</p>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th></th><th>Tradicional</th><th>Con hilos</th></tr></thead>
+<tbody>
+<tr><td>El cliente</td><td>Espera lo que dure el trabajo</td><td>Recibe 202 y pregunta después</td></tr>
+<tr><td>Quién cuida lo que está en vuelo</td><td>Tomcat, con <code>shutdown: graceful</code></td><td>Tu <code>SmartLifecycle</code></td></tr>
+<tr><td>Si el pod muere de golpe</td><td>La fila queda <code>en_curso</code> y el cliente ve un error</td><td><code>recuperar()</code> la devuelve a la cola</td></tr>
+<tr><td>Cuántos a la vez</td><td>Los hilos de Tomcat</td><td>8 por pod, por el <code>Semaphore</code></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="repositorio">Tu repositorio</h2>
+<div class="pj-repo" data-repo="a19">
+<p class="pj-repo-head">Este proyecto ya vive en tu repositorio: pega aquí el enlace.</p>
+<ul class="pj-checks">
+<li data-check="verify"><code>./mvnw verify</code> pasa en tu máquina y en Actions.</li>
+<li data-check="imagen">La imagen está en GHCR y <code>kustomization.yaml</code> tiene su digest, escrito por el bot.</li>
+<li data-check="argo">Un <code>push</code> llegó solo al clúster, y el commit del bot no volvió a lanzar el workflow.</li>
+<li data-check="carga">Desplegaste con carga sin ningún KO y anotaste los tiempos.</li>
+<li data-check="fallas">Provocaste las cuatro fallas y deshiciste cada una con <code>git revert</code> o viste a Argo CD corregirla.</li>
+<li data-check="hilos">La versión con hilos pasa sus ocho pruebas y viste un encargo devuelto y terminado por otro pod.</li>
+</ul>
+</div>
+<h2 id="conectar">Cómo conectar</h2>
+<ul class="pj-connect">
+<li>
+<p class="pj-connect-title">Con A07, Kubernetes para sistemas distribuidos</p>
+<p><a href="a07-kubernetes.html">A07</a> construye la imagen a mano y la aplica con <code>kubectl</code>. Sus manifiestos pueden ir a <code>deploy/</code> y su versión en la etiqueta convertirse en un digest. El HPA necesita que quites <code>replicas</code> del Deployment, o Argo CD y el HPA se pelearán por ese número.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con SEC01, el pipeline de seguridad</p>
+<p><a href="sec01-pipeline.html">SEC01</a> agrega al mismo tipo de workflow la búsqueda de secretos, el análisis de código y excepciones que vencen.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con SEC02, firma y SBOM</p>
+<p><a href="sec02-sbom-firma.html">SEC02</a> firma el digest y hace que solo se despliegue lo verificado. El job <code>imagen</code> de aquí es el lugar para firmar.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con SEC04, el clúster endurecido</p>
+<p><a href="sec04-cluster.html">SEC04</a> exige la firma y la lista de imágenes al admitir cada pod, y niega la red por defecto. Este namespace ya cumple <i>restricted</i>; con NetworkPolicy habría que permitir el paso de la app a PostgreSQL.</p>
+</li>
+</ul>
+<p>La teoría está en el curso: <a href="../modules/m55-appsec.html#pipeline">las compuertas de un pipeline</a>, <a href="../modules/m56-supply-chain.html#ci">el CI como blanco</a> y <a href="../modules/m57-contenedores-k8s.html#admision">qué se admite en el clúster</a>. En el glosario: <a href="../glosario.html#t-kubernetes">Kubernetes</a>, <a href="../glosario.html#t-draining">connection draining</a>, <a href="../glosario.html#t-health-check">health check</a>, <a href="../glosario.html#t-supply-chain">cadena de suministro</a> y <a href="../glosario.html#t-cve">CVE</a>.</p>
+
+    </article>
+
+    <nav class="pager content" data-project-pager aria-label="Proyecto anterior y siguiente"></nav>
+  </main>
+
+  <aside class="toc" data-toc-host aria-label="En esta página"></aside>
+</div>
+
+<script src="../assets/js/core/sd.js"></script>
+<script src="../assets/js/data/course.data.js"></script>
+<script src="../assets/js/data/glossary.data.js"></script>
+<script src="../assets/js/data/projects.data.js"></script>
+<script src="../assets/js/data/projects/a19.data.js"></script>
+<script src="../assets/js/core/progress.js"></script>
+<script src="../assets/js/core/nav.js"></script>
+<script src="../assets/js/core/glossary.js"></script>
+<script src="../assets/js/core/quiz.js"></script>
+<script src="../assets/js/core/exercise.js"></script>
+<script src="../assets/js/pages/project-state.js"></script>
+<script src="../assets/js/pages/project-guide.js"></script>
+</body>
+</html>
