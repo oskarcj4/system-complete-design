@@ -243,7 +243,7 @@ add(W('python', 'personas/comparar.py', 'Mide las dos versiones con las mismas p
 add(predict('ml06-p-redis'))
 add(try_('uv run pymk listas\nuv run pymk comparar --sin-tope\nuv run pymk comparar', 'Sin tope, las dos hacen la misma cuenta y deberían coincidir en 100 de 100: si no, revisa los desempates. Con tope pueden diferir, porque Neo4j y <code>SRANDMEMBER</code> eligen vecinos distintos. Los milisegundos son tuyos.'))
 add(errs([('ConnectionError: Error 111 connecting to 127.0.0.1:56379', 'Redis no está arriba: <code>docker compose up -d --wait</code>.'), ('ValueError: método desconocido: ppr', 'PageRank no tiene versión en Redis; usa <code>--metodo adamic_adar</code>.')]))
-add(done(['Seis métodos medidos con intervalos.', 'La misma consulta en dos almacenes.'], 'uv run pymk evaluar && uv run pymk comparar --sin-tope', 'Seis líneas de recall y dos líneas de latencia con <code>listas idénticas: 100 de 100</code>.'))
+add(done(['Seis métodos medidos con intervalos.', 'La misma consulta en dos almacenes.'], 'uv run pymk evaluar && uv run pymk comparar --sin-tope', 'Seis líneas de recall, dos de latencia y <code>listas idénticas</code> cerca de 100 de 100. Si falta alguna, es un empate: Neo4j y Python suman los mismos decimales en otro orden y el último dígito puede cambiar.'))
 
 add(hito(3, 3, 90, 'Sugerencias que se pueden mostrar', 'Hay una API con filtros probados.', [('paso-reglas', 'Privacidad'), ('paso-api', 'Servicio y API')]))
 

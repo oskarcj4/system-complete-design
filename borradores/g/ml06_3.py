@@ -142,7 +142,7 @@ add(repo_box('ml06', 'Sube el proyecto a un repositorio propio, por ejemplo <cod
     ('contenedores', 'Los dos contenedores están sanos y <code>gds.version()</code> responde.'),
     ('cargado', 'Cargaste los dos grafos y las cuentas coinciden con las del paso 2.'),
     ('medido', 'Tienes el recall@10 de los seis métodos con sus intervalos.'),
-    ('redis', 'Sin tope, Neo4j y Redis devuelven las mismas listas.'),
+    ('redis', 'Sin tope, Neo4j y Redis devuelven las mismas listas, salvo empates.'),
     ('pruebas', '<code>uv run pytest</code> pasa las 22 pruebas.'),
     ('fallas', 'Provocaste las cuatro fallas y sabes qué las evita.'),
     ('informe', 'Llenaste las tablas del informe y elegiste el método de la API.'),
