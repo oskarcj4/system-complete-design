@@ -157,9 +157,12 @@ nombra otra de esta lista que va antes, lo hace en texto plano y lo avisa: el l�
 
 ## 5. Traspaso del 2026-12-28
 
-El primer lanzamiento (18 agentes a la vez) se cortó por el límite de 5 horas durante la lectura, antes de escribir archivos. Desde entonces trabajan 9 agentes como máximo.
+Trabajan 9 agentes como máximo. El límite de 5 horas cortó dos lanzamientos; el segundo se reinicia a las 16:20 (Guatemala).
 
-- **Revisada, espera su turno de merge:** A18 (rama `feat/guia-a18-kafka`, `f5376cf`). Pide en los compartidos: términos de glosario para partición, rebalanceo, KRaft, productor idempotente y retención.
-- **En marcha:** ML05, A16, A17, A19, A20, A21, ML06, ML07 y A22.
-- **En pausa:** A23, ML08, A24, A25, A26, C1, C2 y ML09. Conservan su worktree y su rama. Se reanudan con `SendMessage` a `guia-<id>`, que recupera su contexto, a medida que se libera un lugar y en ese orden.
-- **Respaldo:** los transcripts de los 18 agentes y sus archivos temporales (versiones consultadas) están en `~/.claude/projects/C--Users-oskar-Desktop-ia-system-desing/respaldo-guias-2026-12-28/`. Si un agente ya no se puede reanudar, su reemplazo parte de ahí.
+- **Revisadas, esperan su turno de merge:** A18 y ML07.
+- **Con página y commits, falta la revisión del líder:** ML05, A16, A17, A19, A21 y ML06. ML05, A16, A17, A19 y A21 no entregaron informe: el líder repite todas las pruebas.
+- **ML06, defecto por corregir:** `servicio.real()` fija `date.today()` al crear `RedisReglas`, y `api.py` lo guarda con `lru_cache`. Si la API sigue viva al día siguiente, el cupo diario no se renueva. El día tiene que calcularse en cada `reservar`.
+- **Con agente asignado, por reanudar tras el reinicio:** A20 (página hecha, corrección a medias), A22 (código a medias), A23, ML08, A24, A25, A26, C1 y C2.
+- **En pausa:** ML09, que entra cuando se libere un lugar.
+- **Respaldo:** transcripts de los 18 primeros agentes y versiones consultadas, en `~/.claude/projects/C--Users-oskar-Desktop-ia-system-desing/respaldo-guias-2026-12-28/`. Si `SendMessage` a `guia-<id>` no lo alcanza (pasa al reiniciar la sesión), se lanza otro agente sobre el mismo worktree.
+- **Bloqueado por el usuario:** `gh auth login`. Nada se ha subido a GitHub.
