@@ -30,8 +30,39 @@ REF = '<span class="badge badge--ref">Diseño de referencia</span>'
 DOC = '<span class="badge badge--doc">Documentado</span>'
 
 
+def partir(w, maximo=25):
+    """Corta en una línea en blanco los bloques que pasan del máximo; las claves siguen a sus marcas."""
+    bloques, huecos = [], []
+    for (src, keys, after), hueco in zip(w.blocks, w.gaps):
+        lineas, claves = src.split('\n'), list(keys)
+        while len(lineas) > maximo:
+            blancos = [i for i in range(1, maximo + 1) if lineas[i] == '']
+            corte = blancos[-1] if blancos else maximo
+            while lineas[corte - 1].strip() == '@':
+                corte -= 1
+            cabeza, resto = lineas[:corte], lineas[corte:]
+            gap = 0
+            while cabeza and cabeza[-1] == '':
+                cabeza.pop()
+                gap += 1
+            while resto and resto[0] == '':
+                resto.pop(0)
+                gap += 1
+            n = sum(x.strip() == '@' for x in cabeza)
+            bloques.append(('\n'.join(cabeza), claves[:n], ''))
+            huecos.append(gap)
+            lineas, claves = resto, claves[n:]
+        bloques.append(('\n'.join(lineas), claves, after))
+        huecos.append(hueco)
+    w.blocks, w.gaps = bloques, huecos
+    return w
+
+
 def W(lang, path, que, quien, entra, sale, where, pseudo, plan):
-    return Walk(lang, path, que, quien, entra, sale, where, pseudo).from_file(rd(path), plan).html()
+    original = rd(path).rstrip('\n')
+    w = partir(Walk(lang, path, que, quien, entra, sale, where, pseudo).from_file(rd(path), plan))
+    assert w.full() == original, (path, 'al partir se perdió algo')
+    return w.html()
 
 
 for parte in ('ml06_1.py', 'ml06_2.py', 'ml06_3.py'):

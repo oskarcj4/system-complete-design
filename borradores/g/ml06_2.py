@@ -106,7 +106,7 @@ add(W('yaml', 'compose.yaml', 'Levanta Neo4j con GDS y Redis, con puertos solo l
                        ('heap_max', 'La memoria de la JVM: las proyecciones de GDS viven aquí.')]),
        ('    ports:', [('"127.0.0.1:57474', 'El navegador de Neo4j, para mirar el grafo.'), ('"127.0.0.1:57687', 'Bolt, por donde habla el driver.'),
                        ('neo4j-datos:/data', 'La base sobrevive a un reinicio.'), ('test: ["CMD", "cypher', 'El contenedor está sano solo si GDS responde.'), ('start_period', 'Margen para bajar el plugin la primera vez.')]),
-       ('  redis:', [('image: redis', 'Redis 8.12.2.'), ('"127.0.0.1:56379', 'Otro puerto para no chocar con un Redis que ya tengas.'), ('volumes:\n' if False else 'volumes:', 'El volumen con nombre de Neo4j.')])]))
+       ('  redis:', [('image: redis', 'Redis 8.12.2.'), ('"127.0.0.1:56379', 'Otro puerto para no chocar con un Redis que ya tengas.'), ('volumes:', 'El volumen con nombre de Neo4j.')])]))
 add(errs([('Error response from daemon: ports are not available', 'ya hay algo en 57474, 57687 o 56379. Cambia el número de la izquierda en el compose y la variable <code>PYMK_NEO4J</code> o <code>PYMK_REDIS</code>.'),
           ('unhealthy, con "Unknown function \'gds.version\'" en los logs', 'el plugin no se descargó (sin Internet al primer arranque). Corre <code>docker compose logs neo4j</code> y repite <code>docker compose up -d --force-recreate neo4j</code>.')]))
 
@@ -160,7 +160,7 @@ add(W('python', 'personas/cargar.py', 'Vacía la base, crea la restricción de u
       ['Abrir el driver.', 'Borrar lo anterior por lotes.', 'Crear los nodos y ponerles la etiqueta de su red.', 'Crear las relaciones de 5 000 en 5 000.', 'Imprimir cuántas quedaron.'],
       [('"""', [('def conectar', 'Un driver por programa; las sesiones salen de él.'), ('def lotes', 'Parte una lista en trozos.'), ('def vaciar', 'Borra en transacciones de 10 000 para no llenar la memoria.')]),
        ('def cargar_red', [('def cargar_red', 'Carga una red entera.'), ('ids = sorted', 'Los nodos son los ids que aparecen en cualquiera de los dos archivos.'), ('UNWIND $ids', 'La etiqueta no puede ir como parámetro, por eso se arma con una f-string desde una lista fija de <code>config.py</code>.'), ('for tipo, aristas', 'Las dos clases de arista.'), ('"UNWIND $pares', 'Los pares viajan como parámetro: la consulta se compila una vez.')]),
-       ('def cargar()', [('CREATE CONSTRAINT', 'La restricción también crea el índice que hace rápido el <code>MATCH</code> por id.')])]))
+       ('def cargar()', [('CREATE CONSTRAINT', 'La restricción también crea el índice que hace rápido el <code>MATCH</code> por id.'), ('grafo.soltar(sesion, red)', 'Las proyecciones de GDS viven en memoria y no se enteran de la recarga: se sueltan antes. Con <code>false</code>, no falla si no existen.')])]))
 add(predict('ml06-p-carga'))
 add(try_('docker compose up -d --wait\nuv run pymk cargar', 'El primer comando termina cuando los dos contenedores están sanos. <code>cargar</code> imprime una línea por red: facebook debería decir 4 039 personas, 79 411 AMIGO y 8 823 OCULTA; sintetico, 20 005 personas, 198 000 y 22 000. Si el preparado no pudo esconder las 22 000, los números cambian.'))
 add(errs([('ServiceUnavailable: Failed to establish connection', 'Neo4j todavía arranca. Espera a <code>docker compose ps</code> con <code>healthy</code>.'),
@@ -260,8 +260,8 @@ add(W('python', 'personas/reglas.py', 'Decide qué candidatos se pueden mostrar 
        ('class MemoriaReglas', [('def bloquear', 'Siempre las dos direcciones.'), ('def rechazar', 'Lo mismo para "no me interesa".')]),
        ('    def leer(self', [('def leer', 'Devuelve copias: quien lee no puede cambiar el almacén.'), ('def reservar', 'Lo ya mostrado hoy no vuelve a contar; lo nuevo entra mientras haya cupo.')]),
        ('class RedisReglas', [('def _par', 'Las dos direcciones en una transacción: o quedan las dos, o ninguna.')]),
-       ('    def bloquear(self, a: int, b: int) -> None:\n' if False else '    def rechazar(self, a: int, b: int) -> None:\n        self._par("rechazo"', [('def rechazar', 'Igual, con otro prefijo.')]),
-       ('    def reservar(self, persona: int, ids: list[int], maximo: int) -> list[int]:\n        llave', [('llave = f"mostrados', 'Una clave por persona y por día.'), ('tubo.expire', 'Vence sola a los dos días.')])]))
+       ('def rechazar', [('def rechazar', 'Igual que bloquear, con otro prefijo.')]),
+       ('def reservar', [('llave = f"mostrados', 'Una clave por persona y por día.'), ('tubo.expire', 'Vence sola a los dos días.')])]))
 add(predict('ml06-p-reglas'))
 add(try_('uv run pytest tests/test_reglas.py -q', '<code>5 passed</code>, sin Docker.'))
 add(errs([('assert [2, 3] == [3]', 'el bloqueo se guardó en una sola dirección en la versión que tocaste.'), ('assert [3, 4] == [4]', '<code>explicar</code> no está restando los privados.')]))

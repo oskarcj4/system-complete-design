@@ -1,7 +1,7 @@
 """Carga los dos grafos en Neo4j. Las aristas ocultas van con otro tipo."""
 from neo4j import GraphDatabase
 
-from personas import config, datos
+from personas import config, datos, grafo
 
 LOTE = 5_000
 
@@ -45,4 +45,6 @@ def cargar() -> None:
         sesion.run("CREATE CONSTRAINT persona_id IF NOT EXISTS "
                    "FOR (p:Persona) REQUIRE p.id IS UNIQUE").consume()
         for red in config.ETIQUETAS:
+            grafo.soltar(sesion, red)          # una proyección vieja apunta a nodos borrados
+            grafo.soltar(sesion, f"{red}-fuga")
             cargar_red(sesion, red)
