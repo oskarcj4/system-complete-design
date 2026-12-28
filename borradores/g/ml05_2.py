@@ -196,6 +196,7 @@ add(step('paso-consultas', 'Paso 2. Las consultas: quién, cuándo y qué vio de
                   'Una persona deja de ser un montón de filas y pasa a ser una pregunta con fecha.', '<a href="#ae-consulta">Una consulta y sus candidatos</a>', 'unos 25 min'), ''))
 add('<p>Para medir, la consulta de una persona es su primer instante de prueba. Para entrenar no se puede tocar la prueba, así que se repite el truco un nivel adentro: el último 10&#8239;% de su entrenamiento hace de futuro.</p>\n')
 add(figure(compare('fml05c', 'De dónde sale t en cada conjunto',
+                   'Dos columnas: para entrenar, t es un evento del final del entrenamiento; para medir, t es el primer evento de prueba.',
                    ['una persona con 10 eventos', 't = su evento número 10', 'etiquetas: los positivos desde t', 'features: sus 9 eventos anteriores', 'con menos de 5 eventos, no hay consulta'],
                    ['todo su entrenamiento es pasado', 't = su primer evento de prueba', 'etiquetas: los positivos de prueba', 'features: solo el entrenamiento', 'sin positivos de prueba, no se mide'],
                    'Para entrenar', 'Para medir', bad_left=False),
@@ -269,6 +270,21 @@ add(figure(flow('fml05l2', 'Lo que hace el lote por cada conjunto',
                 'Cuatro cajas: cargar la partición; armar las consultas; armar las features y etiquetarlas; guardar el Parquet e imprimir un resumen en JSON.',
                 [('Partición', 'train y test'), ('Consultas', 'con sus etiquetas'), ('Features', 'y la columna y'), ('Parquet', 'más un JSON')], 'db'),
               '<b>Figura ML05.12.</b> El lote. Los dos conjuntos leen las features del mismo entrenamiento.'))
+
+
+def fila_fig():
+    f = 'fml05e'
+    b = []
+    b.append(text(20, 24, 'una fila de entrenar.parquet', 'dg-group'))
+    for x, w, head, sub, layer in [(20, 170, 'qid, userId, movieId', 'quién y qué', 'client'), (200, 130, 'pos_cand', 'y 3 de película más', 'db'),
+                                   (340, 160, 'n_usuario …', '4 de la persona', 'service'), (510, 120, 'afinidad', 'la pareja', 'cache'), (640, 110, 'y', '0 o 1', 'gpu')]:
+        b.append(box(x, 36, w, 52, head, sub, layer))
+    b.append(text(20, 116, 'el ranker ve las diez features; y solo al entrenar; qid solo para agrupar', 'dg-small'))
+    return svg(f, 770, 130, 'La estructura de una fila',
+               'Una fila tiene las claves qid, userId y movieId; las features de película, empezando por pos_cand; las cuatro de la persona; la afinidad de la pareja; y la etiqueta y.', '\\n'.join(b))
+
+
+add(figure(fila_fig(), '<b>Figura ML05.E.</b> La estructura de datos de la guía.'))
 add(W('python', 'reco/lote.py', 'Arma los dos conjuntos, los guarda y resume cada uno.', '<code>reco features</code>, <code>ranker.py</code>, <code>informe.py</code> y <code>fallas.py</code>.',
       'La partición y las películas.', 'Dos Parquet y dos líneas de JSON.', 'lote dfeatures',
       ['Dar a cada combinación de modo, conjunto, fuga y zona su propio archivo.', 'Armar consultas, features y etiquetas, y medir cuántos positivos quedaron entre los candidatos.',
@@ -366,6 +382,7 @@ add(step('paso-informe', 'Paso 7. El informe contra la línea base',
                   'Por primera vez sabes si el ranker vale lo que cuesta.', f'<a href="{M46}#metricas-k">NDCG en las primeras k (M46)</a>', 'unos 45 min'), ''))
 add('<p>Cuatro filas, las mismas personas en todas. <code>conteo (ML01)</code> es la vara. <code>candidatos en su orden</code> muestra los 200 candidatos sin reordenar. Las otras dos son los rankers. Las columnas <code>vs_</code> son la diferencia contra el conteo, persona por persona, con su intervalo (<a href="' + ML1 + '#ae-pareada">ML01</a>).</p>\n')
 add(figure(compare('fml05v', 'Las dos referencias no son lo mismo',
+                   'Dos columnas: el conteo de ML01 usa todo el entrenamiento; los candidatos en su orden usan solo lo anterior a t.',
                    ['popular en todo el entrenamiento', 'usa eventos posteriores a t', 'de otras personas', 'es la línea base de ML01, tal cual'],
                    ['popular hasta t, sin lo visto', 'no usa nada posterior', 'mismos candidatos que los rankers', 'la comparación limpia del re-orden'],
                    'conteo (ML01)', 'candidatos en su orden', bad_left=False),
