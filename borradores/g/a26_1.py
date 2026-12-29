@@ -36,17 +36,17 @@ p(f'La forma se parece a la de una CDN grande, con un borde cerca del usuario y 
 
 h2('endpoints', 'Los endpoints')
 p('El origen los atiende en <code>:8081</code>. Nginx, en <code>:8080</code>, deja pasar todos menos <code>/admin/</code>.')
-add('<div class="table-wrap">\n<table class="t pj-ep">\n<thead><tr><th>Método y ruta</th><th>Qué hace</th><th>Cache-Control</th><th>Respuestas</th></tr></thead>\n<tbody>\n')
+add('<div class="table-wrap">\n<table class="t pj-ep">\n<thead><tr><th>Método y ruta</th><th>Qué hace y su Cache-Control</th><th>Respuestas</th></tr></thead>\n<tbody>\n')
 for m, ruta, que, cc, st in [
-    ('GET', '/fotos', 'La lista de la galería, con la URL con versión de cada foto.', '<code>public, max-age=5, stale-while-revalidate=30</code>', '200, 304'),
-    ('GET', '/img/{id}?w=', 'La imagen en 320, 640 o 1200 píxeles de ancho.', '<code>public, max-age=60, stale-while-revalidate=300, stale-if-error=86400</code>', '200, 304, 400, 404'),
+    ('GET', '/fotos', 'La lista de la galería, con la URL con versión de cada foto.', '<code>public, max-age=5</code>,<br><code>stale-while-revalidate=30</code>', '200, 304'),
+    ('GET', '/img/{id}?w=', 'La imagen en 320, 640 o 1200 píxeles de ancho.', '<code>public, max-age=60</code>,<br><code>stale-while-revalidate=300</code>,<br><code>stale-if-error=86400</code>', '200, 304, 400, 404'),
     ('GET', '/img/{id}?w=&v=', 'La misma, pidiendo una versión concreta.', '<code>public, max-age=31536000, immutable</code>', '200, 304, 400, 404'),
     ('GET', '/privado/cuenta', 'Las favoritas de quien dice la cookie <code>usuario</code>.', '<code>no-store, private</code>', '200, 401'),
     ('POST', '/admin/fotos/{id}/reemplazar', 'Sube la versión de la foto: cambia su contenido.', 'Sin caché', '200, 401, 404'),
     ('GET', '/admin/contadores', 'Cuántas peticiones y renders llegaron al origen.', 'Sin caché', '200, 401'),
     ('DELETE', '/admin/contadores', 'Los pone en cero.', 'Sin caché', '204, 401'),
 ]:
-    add(f'<tr><td><span class="ep-method" data-m="{m}">{m}</span><code>{ruta}</code></td><td>{que}</td><td>{cc}</td><td>{st}</td></tr>\n')
+    add(f'<tr><td><span class="ep-method" data-m="{m}">{m}</span><code>{ruta}</code></td><td>{que}<br>{cc}</td><td>{st}</td></tr>\n')
 add('</tbody>\n</table>\n</div>\n')
 p('El Worker expone además <code>GET /r2/{clave}</code>, que sirve un objeto del bucket, y <code>POST /_purgar?url=</code>, que borra una copia con el token en <code>X-Token</code>.')
 add(callout('tradeoff', 'La cookie no es autenticación', '<p>Cualquiera puede mandar <code>usuario=ana</code>. Está así para que la fuga de la falla 1 se vea con dos comandos de <code>curl</code>. En una aplicación real, la identidad sale de una sesión firmada o guardada en el servidor, como en <a href="a12-sesiones.html">A12</a>.</p>'))
