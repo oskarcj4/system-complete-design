@@ -24,6 +24,7 @@
 - **A24 publicada (2026-12-28):** `proyectos/a24-twitter.html`, con sus decisiones en `data/projects/a24.data.js` y su código en `borradores/a24src/`. Sin compilar ni ejecutar.
 - **A25 publicada (2026-12-28):** `proyectos/a25-docs.html`, con sus decisiones en `data/projects/a25.data.js` y su código en `borradores/a25src/`. Sin compilar ni ejecutar.
 - **A26 publicada (2026-12-28):** `proyectos/a26-cdn.html`, con sus decisiones en `data/projects/a26.data.js` y su código en `borradores/a26src/`. Sin compilar ni ejecutar.
+- **C1 publicada (2026-12-29):** `proyectos/c1-pagos.html`, con sus decisiones en `data/projects/c1.data.js` y su código en `borradores/c1src/`. Sin compilar ni ejecutar.
 
 **Pedido anterior (2026-11-26):** "implementa todos los laboratorios que hacen falta por implementar", con commits granulares por guía que escribe el usuario. Claude lidera y revisa; Sonnet escribe, Haiku explora. Orden: IA06–IA08, ML02–ML05, A16–A26, C1, C2; ML06–ML09 esperan sus módulos (M47+).
 

@@ -716,6 +716,7 @@ ia-system-desing
 │       │   │       a27.data.js
 │       │   │       a28.data.js
 │       │   │       a29.data.js
+│       │   │       c1.data.js
 │       │   │       ia00.data.js
 │       │   │       ia01.data.js
 │       │   │       ia02.data.js
@@ -1035,6 +1036,7 @@ ia-system-desing
 │       a27-cine.html
 │       a28-cine.html
 │       a29-servidor-seguro.html
+│       c1-pagos.html
 │       ia00-laboratorio.html
 │       ia01-agente-guardia.html
 │       ia02-analista.html

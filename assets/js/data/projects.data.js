@@ -173,7 +173,7 @@ SD.data.projects = {
   ],
 
   capstones: [
-    { id: 'c1', num: 'C1', title: 'Pagos distribuidos', status: 'proposed', repo: '', mods: ['m27', 'cpa'],
+    { id: 'c1', num: 'C1', title: 'Pagos distribuidos', status: 'ready', href: 'proyectos/c1-pagos.html', repo: '', repoName: 'c1-pasarela', mods: ['m27', 'cpa'],
       excuse: 'Una pasarela de pagos para tiendas, en chico.',
       learn: 'Cada pago como máquina de estados, un ledger de doble entrada que siempre suma cero, webhooks firmados con HMAC y reintentos, conciliación diaria, y lecturas desde réplicas sin romper leer lo que escribiste. Es el sistema que junta las bases de datos distribuidas con la idempotencia.',
       uses: ['a04', 'a07', 'a15', 'a18', 'a10', 'a13', 'a14', 'a19'] },
