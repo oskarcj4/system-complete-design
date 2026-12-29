@@ -303,7 +303,7 @@ bash scripts/pagar.sh 2500'''))
     w('<h3 id="comprueba-replica">Falla 3: la réplica atrasada</h3>\n')
     w(F.fig_replica())
     w(shell("bash scripts/f3-replica.sh"))
-    w('<p><b>Qué tiene que pasar:</b> con el replay pausado, el primer <code>GET</code> responde 404 con <code>Pasarela-Read-From: replica</code> y el segundo 200 con <code>Pasarela-Read-From: primary</code>. El <span class="no-autolink">lag</span> de una réplica real es <dfn data-term="replication-lag">replication lag</dfn>; aquí se exagera con <code>pg_wal_replay_pause()</code> para que lo veas.</p>\n')
+    w('<p><b>Qué tiene que pasar:</b> con el replay pausado, el primer <code>GET</code> responde 404, porque leyó la réplica, y el segundo 200 con <code>Pasarela-Read-From: primary</code>. El <span class="no-autolink">lag</span> de una réplica real es <dfn data-term="replication-lag">replication lag</dfn>; aquí se exagera con <code>pg_wal_replay_pause()</code> para que lo veas.</p>\n')
 
     w('<h3 id="comprueba-descuadre">Falla 4: el asiento descuadrado</h3>\n')
     w(F.fig_descuadre())
