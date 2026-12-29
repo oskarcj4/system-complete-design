@@ -154,7 +154,7 @@ def consulta_fig():
     f = 'fml05q'
     b = []
     b.append(text(20, 26, 'la historia de una persona, en orden de tiempo', 'dg-group'))
-    b.append('<path class="dg-edge" d="M20 70 H750" marker-end="url(#fml05qa)"/>')
+    b.append('<path class="dg-edge" d="M20 70 H460 M508 70 H620"/><path class="dg-edge" d="M668 70 H750" marker-end="url(#fml05qa)"/>')
     for x, lab, cls in [(60, '5.0', 'dg-box'), (140, '3.0', 'dg-box'), (220, '4.5', 'dg-box'), (300, '2.0', 'dg-box'),
                         (460, '4.0', 'dg-ok'), (540, '3.5', 'dg-box'), (620, '5.0', 'dg-ok')]:
         b.append(f'<rect class="{cls}" x="{x}" y="52" width="48" height="36" rx="6"/>')
@@ -206,7 +206,7 @@ add(figure(pit_fig(), '<b>Figura ML05.4.</b> Los números de <code>tests/conftes
 add(figure(ficha('fml05f1', 'el join point-in-time', 'Las consultas (usuario, t) y la tabla de eventos con su instante.',
                  'Para cada fila, toma el último acumulado anterior a t.', 'Diez features por par, calculables en el momento de servir.',
                  ['consulta: t = 10 ene; película 3', '→ pop_total = 2, media_item = 4.25'], 'La métrica offline sube y el modelo empeora al servir: la falla 1.',
-                 '<code>reco/features.py</code>, paso 3'),
+                 'reco/features.py, paso 3'),
               '<b>Figura ML05.5.</b> La ficha del join point-in-time.'))
 add(table(['Feature', 'De quién', 'Qué es'], [
     ['<code>pos_cand</code>', 'candidato', 'El puesto en la lista de populares de ese instante, de 1 a 200.'],
