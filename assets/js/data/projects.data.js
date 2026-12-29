@@ -235,7 +235,7 @@ SD.data.projects = {
   mlTracks: [
     {
       id: 'ml', label: 'ML System Design', title: 'Sistemas de recomendación, construidos', line: '--line-p6',
-      intro: 'Una guía por idea de la Parte VI, en Python y con datos públicos: la línea base, dos algoritmos para recomendar productos, la recuperación vectorial, un ranker, amigos con un grafo, exploración, experimentos y un feed completo. Cada una se mide contra lo más popular. Publicadas ML00 a ML06; las demás, próximamente.',
+      intro: 'Una guía por idea de la Parte VI, en Python y con datos públicos: la línea base, dos algoritmos para recomendar productos, la recuperación vectorial, un ranker, amigos con un grafo, exploración, experimentos y un feed completo. Cada una se mide contra lo más popular. Publicadas ML00 a ML07; las demás, próximamente.',
       items: [
         { id: 'ml00', num: 'ML00', title: 'El laboratorio de recomendación', tier: 'core', status: 'ready', href: 'proyectos/ml00-laboratorio.html', repo: '', repoName: 'ml00-laboratorio', mods: ['m42', 'm43'], front: false,
           excuse: 'Antes del primer algoritmo, el lugar donde vas a medir todos.',
@@ -265,9 +265,9 @@ SD.data.projects = {
           excuse: 'Amigos de amigos, sin revelar lo que no debes.',
           learn: 'Un grafo social en Neo4j con Graph Data Science, sobre ego-Facebook y un grafo sintético: vecinos comunes, Jaccard y Adamic-Adar en Cypher, PageRank personalizado, el tope del segundo salto, la evaluación escondiendo una de cada diez amistades, la misma consulta con listas en Redis y filtros de privacidad probados.',
           stack: ['Python 3.13', 'Neo4j', 'Cypher', 'Graph Data Science', 'Redis', 'FastAPI'] },
-        { id: 'ml07', num: 'ML07', title: 'Explorar con bandits', tier: 'core', status: 'proposed', repo: '', mods: ['m47'], front: false,
+        { id: 'ml07', num: 'ML07', title: 'Explorar con bandits', tier: 'core', status: 'ready', href: 'proyectos/ml07-bandits.html', repo: '', repoName: 'ml07-bandits', mods: ['m47'], front: false,
           excuse: 'Cien videos nuevos y pocas impresiones para probarlos.',
-          learn: 'Próximamente. Un simulador de clics con epsilon-greedy, UCB y Thompson, el regret con varias semillas, un bandit contextual y el bucle de retroalimentación reproducido con y sin exploración.',
+          learn: 'Un simulador de clics donde sabes la respuesta: azar y codicioso como líneas base, epsilon-greedy, UCB1, Thompson y un bandit contextual, el arrepentimiento con varias semillas, la propensión registrada, la recompensa que llega tarde y el bucle de retroalimentación con y sin exploración.',
           stack: ['Python 3.13', 'numpy'] },
         { id: 'ml08', num: 'ML08', title: 'Un A/B y una evaluación contrafactual', tier: 'extra', status: 'proposed', repo: '', mods: ['m49'], front: false,
           excuse: '¿Lo lanzas? Antes, cuántos usuarios necesitas y qué dicen los logs.',
