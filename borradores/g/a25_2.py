@@ -34,12 +34,12 @@ add(why('Un <code>ReentrantLock</code> por documento: dos documentos no se esper
 
 # ---------------------------------------------------------------- 7
 h3('paso-7', 'Paso 7. La API y el WebSocket')
-p('El manejador del WebSocket primero anota la pestaña y después lee el documento. Al revés quedaría un hueco: una revisión publicada entre la lectura y la anotación no llegaría nunca. Así puede llegar repetida, y el número de revisión la descarta.')
-fig(seq('a25con', 'Conectarse sin dejar un hueco', 'La réplica anota la pestaña, lee el documento y lo manda. Una revisión publicada en el medio llega antes del init y la pestaña la ignora porque todavía no cargó; si no está en el texto, la siguiente revisión mostrará el salto y la pestaña pedirá sync.',
+p('El manejador del WebSocket primero anota la pestaña y después lee el documento. Al revés quedaría un hueco: una revisión publicada entre la lectura y la anotación no llegaría nunca. Así puede llegar repetida, y el número de revisión la descarta. Queda un caso: una revisión que llega antes del <code>init</code> se ignora porque la pestaña todavía no tiene texto. Por eso, al recibir el <code>init</code>, pide un <code>sync</code>.')
+fig(seq('a25con', 'Conectarse sin dejar un hueco', 'La réplica anota la pestaña, lee el documento y lo manda. La revisión 8, publicada en el medio, llega antes del init y la pestaña la ignora. Al recibir el init pide sync desde la 7 y la réplica le manda la 8.',
         [('t', 'Pestaña'), ('s', 'app'), ('pg', 'PostgreSQL')],
-        [('t', 's', 'abre el WebSocket', 'req'), ('note', 's', '1. anota la pestaña'), ('s', 'pg', '2. snapshot + log', 'req'), ('pg', 's', 'rev 7', 'res'), ('s', 't', 'init rev 7', 'res'),
-         ('s', 't', 'op rev 9 (saltó la 8)', 'res'), ('t', 's', 'sync rev 7', 'req'), ('s', 't', 'op rev 8, 9 y ready', 'res')]),
-    '<b>Figura A25.11.</b> Un salto en la numeración se arregla pidiendo lo que falta.')
+        [('t', 's', 'abre el WebSocket', 'req'), ('note', 's', '1. anota la pestaña'), ('s', 'pg', '2. snapshot + log', 'req'), ('pg', 's', 'rev 7', 'res'),
+         ('s', 't', 'op rev 8 (se ignora)', 'res'), ('s', 't', 'init rev 7', 'res'), ('t', 's', 'sync rev 7', 'req'), ('s', 't', 'op rev 8 y ready', 'res')]),
+    '<b>Figura A25.11.</b> Pedir lo que falta después del <code>init</code> cierra el hueco.')
 add(f(J + 'web/Documents.java', 'java'))
 add(f(J + 'web/DocumentController.java', 'java'))
 add(f(J + 'ws/SocketHub.java', 'java'))

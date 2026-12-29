@@ -76,6 +76,7 @@ function receive(m) {
     rev = m.rev;
     editor.value = shadow = m.doc;
     editor.disabled = false;
+    send({ type: 'sync', rev });   // lo publicado entre la lectura y este mensaje
   } else if (!loaded) {
     return;
   } else if (m.type === 'ready') {

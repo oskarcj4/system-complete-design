@@ -86,7 +86,7 @@ add(code('bash', 'docker save docs:0.1.0 | sudo k3s ctr images import -\nkubectl
 
 # ---------------------------------------------------------------- hilos
 h2('hilos', 'La versión con hilos')
-p(f'Con el candado, muchos hilos traen cambios y hacen fila para tocar el documento, y cada cambio paga su propio <code>COMMIT</code>. La otra forma es que <b>un solo hilo</b> sea dueño de cada documento, con un buzón: los demás solo dejan mensajes. Nadie más toca el texto, así que no hace falta candado, y lo que se juntó mientras se escribía el lote anterior entra en una sola transacción (<i>group commit</i>, <a href="{M31}#persistencia">M31</a>). La teoría de hilos está en la guía AH "Hilos en Java".')
+p(f'Con el candado, muchos hilos traen cambios y hacen fila para tocar el documento, y cada cambio paga su propio <code>COMMIT</code>. La otra forma es que <b>un solo hilo</b> sea dueño de cada documento, con un buzón: los demás solo dejan mensajes. Nadie más toca el texto, así que no hace falta candado, y lo que se juntó mientras se escribía el lote anterior entra en una sola transacción (<i>group commit</i>, <a href="{M31}#persistencia">M31</a>). La teoría de hilos queda para la guía AH "Hilos en Java".')
 act = []
 for i, n in enumerate(['hilo de Ana', 'hilo de Beto', 'hilo de Redis']):
     act.append(box(20, 20 + i * 62, 140, 46, n, None, 'client'))

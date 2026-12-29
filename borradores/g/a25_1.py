@@ -24,7 +24,7 @@ arch.append(edge('a25arch', 'M152 242 H226', label='WebSocket', lx=189, ly=234))
 arch.append(edge('a25arch', 'M300 88 L446 138', label='lease, doc:{id}', lx=385, ly=100))
 arch.append(edge('a25arch', 'M300 212 L446 162', label='node:{id}', lx=385, ly=207))
 arch.append(edge('a25arch', 'M372 48 H616', label='SQL por PgBouncer', lx=494, ly=40))
-arch.append(edge('a25arch', 'M372 72 L432 92 L616 228', dashed=True, label='cada 5 revisiones', lx=548, ly=196))
+arch.append(edge('a25arch', 'M372 70 H600 V242 H616', dashed=True, label='cada 5 revisiones', lx=594, ly=206, anchor='end'))
 fig(svg('a25arch', 770, 290, 'Las piezas del editor',
         'Dos pestañas se conectan por WebSocket, cada una a una réplica. app1 tiene el lease del documento en Redis y es la única que escribe: transforma, guarda en el log de PostgreSQL y publica la revisión en el canal del documento. app2 le reenvía los cambios de su pestaña por el canal del nodo dueño. Los snapshots van a una carpeta o a R2.',
         '\n'.join(arch)),

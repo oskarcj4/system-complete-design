@@ -103,5 +103,6 @@ SD.defineExercise('a25-docs', {
       answer: 2,
       explain: 'Bloquear al hilo que reparte frenaría a todos los documentos, y borrar uno viejo ya aceptado rompería su orden. Vuelve a La versión con hilos.'
     }
-  ]
+  ],
+  solution: '<ul><li>Un solo orden: el log, con una revisión por operación y <code>transform</code> para lo que llega atrasado.</li><li>Un dueño por documento con lease en Redis, y la época en PostgreSQL para rechazar al viejo.</li><li>El ack sale después del <code>COMMIT</code>, y reenviar con el mismo número no duplica.</li><li>Snapshots prescindibles, verificados por hash.</li><li>Pub/Sub puede perder mensajes: los cubren el reenvío, el número de revisión y el log.</li><li>Con un actor por documento, el buzón es acotado y no bloquea a quien reparte.</li></ul>'
 });
