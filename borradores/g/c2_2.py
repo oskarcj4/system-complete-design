@@ -213,7 +213,7 @@ h3('paso-scripts', '10. Los scripts y el arranque')
 p('Los scripts usan la api como lo haría cada persona. <code>lib.sh</code> tiene lo común; los cuatro '
   '<code>falla*.sh</code> se usan en la sección de comprobación.')
 flowfig('Orden de arranque', 'Compilar el jar, crear .env, levantar compose y abrir el navegador.',
-        [('mvn verify', 'jar y pruebas'), ('.env', 'dos secretos'), ('compose up', 'seis procesos, dos datos'), ('localhost:8080', 'ana')],
+        [('mvn verify', 'jar y pruebas'), ('.env', 'dos secretos'), ('compose up', 'cinco procesos, dos datos'), ('localhost:8080', 'ana')],
         'La imagen copia el jar: cada cambio de código pide compilar y reconstruir.')
 add(F('scripts/lib.sh', 'scripts/limpiar.sh', 'scripts/subir-foto.sh'))
 run('mvn -q -DskipTests package\ncp .env.example .env        # y cambia los dos valores\n'
