@@ -1,0 +1,2249 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A26. Una CDN casera</title>
+<meta name="description" content="Una galería servida desde cerca: un origen en Spring Boot con Cache-Control y ETag, Nginx como caché con clave, stale-while-revalidate, candado contra estampidas y purga sin NGINX Plus, y un Worker de Cloudflare con la Cache API y R2 delante.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/css/tokens.css">
+<link rel="stylesheet" href="../assets/css/layout.css">
+<link rel="stylesheet" href="../assets/css/components.css">
+<link rel="stylesheet" href="../assets/css/projects.css">
+</head>
+<body data-root="../" data-project="a26" class="page-guide">
+<a class="skip-link" href="#contenido">Saltar al contenido</a>
+
+<header class="topbar">
+  <button class="menu-btn" type="button" aria-expanded="false" aria-controls="ruta" aria-label="Abrir la lista de proyectos"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.8"/></svg>Ruta</button>
+  <button class="side-toggle" type="button" aria-controls="ruta" aria-pressed="false" aria-label="Ocultar la barra lateral" title="Ocultar o mostrar la barra lateral"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="1.5" y="2.5" width="15" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.5 2.5v13" stroke="currentColor" stroke-width="1.5"/></svg></button>
+  <a class="brand" href="../index.html">
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path class="bm-line" d="M5 20 L13 12 L21 6" fill="none" stroke-width="2.5" stroke-linecap="round"/><circle class="bm-a" cx="5" cy="20" r="3.5"/><circle class="bm-b" cx="13" cy="12" r="3.2" stroke-width="2.4"/><circle class="bm-c" cx="21" cy="6" r="3.2" stroke-width="2.4"/></svg>
+    <span class="brand-label">Diseño de sistemas reales</span>
+  </a>
+  <nav class="topnav" aria-label="Principal">
+    <a href="../index.html">Curso</a>
+    <a href="../proyectos.html" aria-current="page">Proyectos</a>
+    <a href="../glosario.html">Glosario</a>
+    <span class="top-progress" data-top-progress></span>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="ruta" aria-label="Proyectos">
+    <nav data-project-route></nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <article class="content">
+
+      <header class="title-block">
+        <h1>Una CDN casera</h1>
+        <p class="lead">Ocho fotos, tres tamaños y mucha gente mirando. El origen es lento a propósito. Vas a ponerle delante una caché con Nginx y otra en un Worker, a decidir qué se guarda, con qué clave y por cuánto, y a provocar las cuatro formas clásicas de equivocarte: compartir lo privado, confundir variantes, caerte junto con el origen y mandarle cincuenta peticiones iguales a la vez.</p>
+        <dl class="tb-grid">
+          <div><dt>Proyecto</dt><dd>A26</dd></div>
+          <div><dt>Plan</dt><dd>Bloque 5</dd></div>
+          <div><dt>Tiempo estimado</dt><dd>4 a 6 h</dd></div>
+          <div><dt>Módulos</dt><dd>M28</dd></div>
+          <div><dt>Estado</dt><dd data-project-status="a26">Sin empezar</dd></div>
+        </dl>
+      </header>
+<section class="objectives" data-toc="skip" aria-labelledby="obj">
+<h2 class="plain" id="obj">Al terminar podrás</h2>
+<ul>
+<li>Escribir cabeceras que una caché entienda: <code>Cache-Control</code> con <code>max-age</code>, <code>stale-while-revalidate</code> y <code>stale-if-error</code>, un ETag fuerte que se calcula sin generar la respuesta, y el 304.</li>
+<li>Configurar <code>proxy_cache</code> de Nginx sabiendo qué hace cada línea: la clave, el candado de llenado, cuándo sirve una copia vencida y qué respuestas no guarda.</li>
+<li>Purgar sin NGINX Plus de tres maneras, y saber cuál usar: URLs con versión, renovar la copia o borrar su archivo.</li>
+<li>Poner un Worker con la Cache API delante de tu origen, hacer a mano el stale-while-revalidate que esa API no trae y servir objetos de R2.</li>
+<li>Provocar una fuga de datos privados, una clave sin variante, un origen caído y una estampida, y ver en cada una la línea que la evita.</li>
+<li>Juntar en el origen las peticiones simultáneas por lo mismo con <code>CompletableFuture</code> y un <code>Semaphore</code>, y probarlo con JUnit.</li>
+</ul>
+</section>
+<h2 id="excusa">La excusa</h2>
+<p>Una galería tiene ocho fotos y cada una se pide en tres anchos. El origen dibuja y comprime la imagen en cada petición, que es el trabajo caro que en una aplicación real sería redimensionar un original. Con diez personas funciona. Con mil, el origen repite miles de veces exactamente el mismo cálculo y manda exactamente los mismos bytes, desde un solo lugar del mundo.</p>
+<p>Una <a href="../modules/m01-viaje-request.html#cdn">CDN</a> resuelve las dos cosas: guarda la respuesta la primera vez y la entrega desde un punto cercano a quien pregunta (<a href="../modules/m28-cloudflare.html#cache">M28</a> cuenta cómo lo hace Cloudflare). La parte difícil no es guardar. Es decidir <b>qué</b> se puede compartir, <b>con qué clave</b>, <b>por cuánto tiempo</b> y <b>cómo se retira</b> cuando cambia. Este proyecto construye las dos cajas que toman esas decisiones: un Nginx que tú configuras y un Worker que tú escribes.</p>
+<figure class="figure" data-arch>
+<div class="figure-frame">
+<svg viewBox="0 0 770 250" role="img" aria-labelledby="a26f1t a26f1d">
+<title id="a26f1t">Arquitectura de la CDN casera</title>
+<desc id="a26f1d">El navegador pide al Worker, que guarda copias con la Cache API y puede leer objetos de R2. Si no tiene la copia, pide a Nginx, que guarda archivos en disco. Solo cuando Nginx tampoco la tiene, la petición llega al origen en Spring Boot.</desc>
+<defs><marker id="a26f1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<g data-part="navegador"><rect class="dg-layer" x="20" y="40" width="120" height="60" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="80" y="66" text-anchor="middle">Navegador</text><text class="dg-tiny dg-mono" x="80" y="82" text-anchor="middle">tu máquina</text></g>
+<g data-part="worker"><rect class="dg-layer" x="200" y="40" width="140" height="60" rx="8" style="--c: var(--l-edge)"/><text class="dg-label" x="270" y="66" text-anchor="middle">Worker</text><text class="dg-tiny dg-mono" x="270" y="82" text-anchor="middle">:8787</text></g>
+<g data-part="cdn"><rect class="dg-layer" x="410" y="40" width="140" height="60" rx="8" style="--c: var(--l-edge)"/><text class="dg-label" x="480" y="66" text-anchor="middle">Nginx</text><text class="dg-tiny dg-mono" x="480" y="82" text-anchor="middle">:8080</text></g>
+<g data-part="origen"><rect class="dg-layer" x="620" y="40" width="130" height="60" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="685" y="66" text-anchor="middle">Origen</text><text class="dg-tiny dg-mono" x="685" y="82" text-anchor="middle">:8081</text></g>
+<g data-part="r2"><rect class="dg-layer" x="200" y="160" width="140" height="52" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="270" y="182" text-anchor="middle">R2</text><text class="dg-tiny dg-mono" x="270" y="198" text-anchor="middle">bucket local</text></g>
+<g data-part="cache"><rect class="dg-layer" x="410" y="160" width="140" height="52" rx="8" style="--c: var(--l-cache)"/><text class="dg-label" x="480" y="182" text-anchor="middle">Caché</text><text class="dg-tiny dg-mono" x="480" y="198" text-anchor="middle">archivos en disco</text></g>
+<path class="dg-edge" d="M140 70 H198" marker-end="url(#a26f1a)"/>
+<path class="dg-edge" d="M340 70 H408" marker-end="url(#a26f1a)"/>
+<path class="dg-edge" d="M550 70 H618" marker-end="url(#a26f1a)"/>
+<path class="dg-edge" d="M270 100 V158" marker-end="url(#a26f1a)"/>
+<path class="dg-edge" d="M480 100 V158" marker-end="url(#a26f1a)"/>
+<text class="dg-tiny" x="270" y="26" text-anchor="middle">Cache API: la copia del borde</text>
+<text class="dg-tiny" x="480" y="26" text-anchor="middle">proxy_cache: la copia central</text>
+<text class="dg-tiny" x="685" y="122" text-anchor="middle">lo caro</text>
+<text class="dg-small" x="20" y="238" text-anchor="start">Cada caja que acierta corta el camino: lo que está a su derecha no se entera.</text>
+</svg>
+</div>
+<figcaption><b>Figura A26.1.</b> Dos cachés en fila antes del origen. Puedes usar el proyecto sin el Worker: el navegador también habla con Nginx en <code>:8080</code>.</figcaption>
+</figure>
+<p>La forma se parece a la de una CDN grande, con un borde cerca del usuario y una caché intermedia que protege al origen (<a href="../modules/m28-cloudflare.html#cache">caché por niveles</a>). Se parece <span class="badge badge--ref">Diseño de referencia</span>: aquí todo vive en tu máquina, así que no hay distancia que ganar. Lo que sí es real es cada decisión sobre claves, cabeceras y vencimientos.</p>
+<h2 id="endpoints">Los endpoints</h2>
+<p>El origen los atiende en <code>:8081</code>. Nginx, en <code>:8080</code>, deja pasar todos menos <code>/admin/</code>.</p>
+<div class="table-wrap">
+<table class="t pj-ep">
+<thead><tr><th>Método y ruta</th><th>Qué hace y su Cache-Control</th><th>Respuestas</th></tr></thead>
+<tbody>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/fotos</code></td><td>La lista de la galería, con la URL con versión de cada foto.<br><code>public, max-age=5</code>,<br><code>stale-while-revalidate=30</code></td><td>200, 304</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/img/{id}?w=</code></td><td>La imagen en 320, 640 o 1200 píxeles de ancho.<br><code>public, max-age=60</code>,<br><code>stale-while-revalidate=300</code>,<br><code>stale-if-error=86400</code></td><td>200, 304, 400, 404</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/img/{id}?w=&v=</code></td><td>La misma, pidiendo una versión concreta.<br><code>public, max-age=31536000, immutable</code></td><td>200, 304, 400, 404</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/privado/cuenta</code></td><td>Las favoritas de quien dice la cookie <code>usuario</code>.<br><code>no-store, private</code></td><td>200, 401</td></tr>
+<tr><td><span class="ep-method" data-m="POST">POST</span><code>/admin/fotos/{id}/reemplazar</code></td><td>Sube la versión de la foto: cambia su contenido.<br>Sin caché</td><td>200, 401, 404</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/admin/contadores</code></td><td>Cuántas peticiones y renders llegaron al origen.<br>Sin caché</td><td>200, 401</td></tr>
+<tr><td><span class="ep-method" data-m="DELETE">DELETE</span><code>/admin/contadores</code></td><td>Los pone en cero.<br>Sin caché</td><td>204, 401</td></tr>
+</tbody>
+</table>
+</div>
+<p>El Worker expone además <code>GET /r2/{clave}</code>, que sirve un objeto del bucket, y <code>POST /_purgar?url=</code>, que borra una copia con el token en <code>X-Token</code>.</p>
+<aside class="callout callout--tradeoff">
+<p class="callout-label">La cookie no es autenticación</p>
+<p>Cualquiera puede mandar <code>usuario=ana</code>. Está así para que la fuga de la falla 1 se vea con dos comandos de <code>curl</code>. En una aplicación real, la identidad sale de una sesión firmada o guardada en el servidor, como en <a href="a12-sesiones.html">A12</a>.</p>
+</aside>
+<h2 id="dependencias">Dependencias</h2>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Dependencia</th><th>Para qué</th></tr></thead>
+<tbody>
+<tr><td><code>spring-boot-starter-webmvc</code></td><td>El origen: controladores, cabeceras HTTP y el archivo estático de la galería. Las imágenes se dibujan con <code>java.awt</code> y <code>javax.imageio</code>, que vienen con el JDK.</td></tr>
+<tr><td><code>spring-boot-starter-webmvc-test</code> (test)</td><td>JUnit, AssertJ y el arranque del contexto en un puerto real.</td></tr>
+<tr><td><code>gatling-charts-highcharts</code> (test)</td><td>La carga de "Cómo comprobar".</td></tr>
+<tr><td><code>wrangler</code> (npm, en <code>worker/</code>)</td><td>Corre el Worker en tu máquina, con la Cache API y R2 simulados, y lo despliega si quieres.</td></tr>
+</tbody>
+</table>
+</div>
+<p>No hay base de datos ni Testcontainers: el catálogo vive en memoria porque lo que se estudia está delante. Las versiones se comprobaron el 28 de diciembre de 2026 en Maven Central, npm, nginx.org y Docker Hub: Spring Boot 4.1.1 (el de las demás guías; ya existe la 4.2), Java 25, Gatling 3.17.0 con su <span class="no-autolink">plugin</span> 4.23.0, Nginx 1.30.9 (la rama estable) y Wrangler 4.177.0, que pide Node 22.19 o superior. <span class="badge badge--doc">Documentado</span></p>
+<details class="solution" data-toc="skip">
+  <summary>Ver el pom.xml completo</summary>
+  <div class="solution-body">
+<pre data-lang="xml" data-file="pom.xml"><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd"&gt;
+  &lt;modelVersion&gt;4.0.0&lt;/modelVersion&gt;
+
+  &lt;parent&gt;
+    &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+    &lt;artifactId&gt;spring-boot-starter-parent&lt;/artifactId&gt;
+    &lt;version&gt;4.1.1&lt;/version&gt;
+    &lt;relativePath/&gt;
+  &lt;/parent&gt;
+
+  &lt;groupId&gt;lab&lt;/groupId&gt;
+  &lt;artifactId&gt;cdn&lt;/artifactId&gt;
+  &lt;version&gt;0.1.0&lt;/version&gt;
+
+  &lt;properties&gt;
+    &lt;java.version&gt;25&lt;/java.version&gt;
+    &lt;gatling.version&gt;3.17.0&lt;/gatling.version&gt;
+    &lt;gatling-plugin.version&gt;4.23.0&lt;/gatling-plugin.version&gt;
+  &lt;/properties&gt;
+
+  &lt;dependencies&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-webmvc&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-webmvc-test&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;io.gatling.highcharts&lt;/groupId&gt;
+      &lt;artifactId&gt;gatling-charts-highcharts&lt;/artifactId&gt;
+      &lt;version&gt;${gatling.version}&lt;/version&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+  &lt;/dependencies&gt;
+
+  &lt;build&gt;
+    &lt;plugins&gt;
+      &lt;plugin&gt;
+        &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+        &lt;artifactId&gt;spring-boot-maven-plugin&lt;/artifactId&gt;
+      &lt;/plugin&gt;
+      &lt;plugin&gt;
+        &lt;groupId&gt;io.gatling&lt;/groupId&gt;
+        &lt;artifactId&gt;gatling-maven-plugin&lt;/artifactId&gt;
+        &lt;version&gt;${gatling-plugin.version}&lt;/version&gt;
+      &lt;/plugin&gt;
+    &lt;/plugins&gt;
+  &lt;/build&gt;
+&lt;/project&gt;</code></pre>
+  </div>
+</details>
+<h2 id="infraestructura">La infraestructura</h2>
+<p>Docker Compose levanta el origen y Nginx. El Worker corre aparte, con Wrangler. Crea el proyecto Java con Spring Initializr, como en <a href="a00-laboratorio.html">A00</a>, y reemplaza el pom. Los scripts son de bash: en Windows, córrelos en Git Bash. Los puertos 8080, 8081 y 8787 tienen que estar libres.</p>
+<pre data-lang="bash"><code>a26-cdn/
+├── pom.xml, compose.yaml, Dockerfile, .env.example, .gitignore, .gitattributes
+├── nginx/
+│   ├── default.conf.template
+│   └── modos/              bueno, privada, sin-variante, sin-stale, sin-lock (.conf)
+├── src/main/java/lab/cdn/  el origen
+├── src/main/resources/     application.yaml y static/index.html
+├── src/test/java/lab/cdn/  pruebas y GaleriaSimulation
+├── worker/                 package.json, wrangler.jsonc, .dev.vars.example y src/
+└── scripts/                lib.sh, falla1 a falla4 y purgar.sh</code></pre>
+<pre data-lang="yaml" data-file="compose.yaml"><code># Dos piezas: el origen (Spring Boot) y la CDN casera (Nginx). El Worker corre aparte, con wrangler.
+# Los puertos se publican solo en 127.0.0.1: nada de esto se ve desde la red.
+# LAB_TOKEN sale de .env; el valor por defecto es de laboratorio y los scripts piden el .env.
+name: a26-cdn
+
+services:
+  origen:
+    build: .
+    environment:
+      CDN_TOKEN: ${LAB_TOKEN:-laboratorio-a26}
+      # Los tres siguientes los cambian los scripts de fallas.
+      CDN_FRESCURA: ${FRESCURA:-60s}
+      CDN_LATENCIA: ${LATENCIA:-0ms}
+      CDN_BUG_PRIVADO: ${BUG_PRIVADO:-false}
+    ports:
+      - "127.0.0.1:8081:8080"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3&lt;&gt;/dev/tcp/127.0.0.1/8080"]
+      interval: 2s
+      retries: 30
+
+  cdn:
+    image: nginx:1.30.9-alpine3.24
+    environment:
+      # La imagen oficial pasa /etc/nginx/templates por envsubst al arrancar.
+      LAB_TOKEN: ${LAB_TOKEN:-laboratorio-a26}
+    ports:
+      - "127.0.0.1:8080:80"
+    volumes:
+      - ./nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      # El modo elige qué líneas de caché usa Nginx: bueno, o uno de los cuatro rotos.
+      - ./nginx/modos/${CDN_MODO:-bueno}.conf:/etc/nginx/lab/modo.conf:ro
+    depends_on:
+      origen:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/salud"]
+      interval: 2s
+      retries: 15</code></pre>
+<ul>
+<li>El <b>origen</b> publica <code>:8081</code> solo para que puedas compararlo con la CDN y administrarlo. En producción, el origen no debería aceptar tráfico que no venga de la CDN.</li>
+<li>El <b>healthcheck</b> del origen abre un socket con bash porque la imagen de Java no trae <code>curl</code> garantizado. El de Nginx pide <code>/salud</code> con el <code>wget</code> de Alpine.</li>
+<li>La caché de Nginx no tiene volumen a propósito: recrear el contenedor la vacía, y cada experimento empieza de cero.</li>
+</ul>
+<pre data-lang="dockerfile" data-file="Dockerfile"><code>FROM eclipse-temurin:25-jre
+WORKDIR /app
+COPY target/cdn-0.1.0.jar app.jar
+# exec: la JVM recibe el SIGTERM de docker compose stop directamente, sin un shell en medio.
+ENTRYPOINT ["java", "-jar", "app.jar"]</code></pre>
+<pre data-lang="bash" data-file=".env.example"><code># Token de laboratorio: protege /admin en el origen y la cabecera de purga en Nginx.
+# Cópialo a .env y cambia el valor. .env no se versiona.
+LAB_TOKEN=laboratorio-a26</code></pre>
+<details class="solution" data-toc="skip">
+  <summary>Ver .gitignore y .gitattributes</summary>
+  <div class="solution-body">
+<pre data-lang="bash" data-file=".gitignore"><code>target/
+.env
+worker/node_modules/
+worker/.wrangler/
+worker/.dev.vars</code></pre>
+<pre data-lang="bash" data-file=".gitattributes"><code># Nginx, bash y Docker leen estos archivos dentro de Linux: sin CRLF, aunque clones en Windows.
+*.sh text eol=lf
+*.conf text eol=lf
+*.template text eol=lf</code></pre>
+  </div>
+</details>
+<p>Para levantarlo todo la primera vez:</p>
+<pre data-lang="bash"><code>cp .env.example .env        # y cambia LAB_TOKEN
+./mvnw package              # compila, prueba y deja el jar en target/
+docker compose up -d --build --wait</code></pre>
+<h2 id="paso-a-paso">Paso a paso</h2>
+<h3 id="paso-origen">Paso 1. Un origen que se deja medir</h3>
+<p>El origen tiene tres piezas: un <b>catálogo</b> de ocho fotos con su versión, un <b>dibujante</b> que genera el JPEG y unos <b>contadores</b> que anotan lo que de verdad le llegó. Los contadores son el instrumento de todo el proyecto: una caché funciona si el número del origen deja de subir.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="a26f2t a26f2d">
+<title id="a26f2t">El camino de una imagen dentro del origen</title>
+<desc id="a26f2d">El controlador busca la foto en el catálogo, pide la imagen al servicio, el servicio llama al dibujante y el dibujante suma un render a los contadores.</desc>
+<defs><marker id="a26f2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">Controlador</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">valida id y ancho</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#a26f2a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">Catalogo</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">id y versión</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#a26f2a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">ImagenService</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">obtener(foto, ancho)</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#a26f2a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">Dibujante</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">dibuja y suma 1</text>
+</svg>
+</div>
+<figcaption><b>Figura A26.2.</b> <code>ImagenService</code> es hoy una línea. Es la costura donde entra la versión con hilos.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/cdn/Foto.java"><code>package lab.cdn;
+
+/** Una foto de la galería. La versión sube cada vez que se reemplaza. */
+public record Foto(int id, int version) {
+
+    /** ETag fuerte: la misma foto, versión y ancho producen siempre los mismos bytes. */
+    public String etag(int ancho) {
+        return "\"f" + id + "-v" + version + "-w" + ancho + "\"";
+    }
+}</code></pre>
+<p>La pareja id y versión identifica el contenido. Con la semilla del dibujante sacada de las dos, la misma foto en el mismo ancho produce los mismos bytes, y por eso el ETag puede armarse <b>sin generar la imagen</b>.</p>
+<pre data-lang="java" data-file="src/main/java/lab/cdn/Dibujante.java"><code>package lab.cdn;
+
+import java.awt.Color;
+import java.awt.GradientPaint;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.time.Duration;
+import java.util.Random;
+import javax.imageio.ImageIO;
+import org.springframework.stereotype.Component;
+
+/** Dibuja un paisaje de formas a partir de una semilla y lo comprime a JPEG. */
+@Component
+public class Dibujante implements Renderizador {
+
+    private final Duration latencia;
+    private final Contadores contadores;
+
+    public Dibujante(CdnProps props, Contadores contadores) {
+        this.latencia = props.latencia();
+        this.contadores = contadores;
+    }
+
+    @Override
+    public byte[] render(Foto foto, int ancho) {
+        contadores.render();
+        esperar();
+        int alto = ancho * 2 / 3;
+        Random azar = new Random(foto.id() * 1_000L + foto.version());
+        BufferedImage imagen = new BufferedImage(ancho, alto, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = imagen.createGraphics();
+        try {
+            g.setPaint(new GradientPaint(0, 0, color(azar), 0, alto, color(azar)));
+            g.fillRect(0, 0, ancho, alto);
+            for (int i = 0; i &lt; 12; i++) {
+                int lado = ancho / 8 + azar.nextInt(ancho / 4);
+                g.setColor(color(azar));
+                g.fillOval(azar.nextInt(ancho) - lado / 2, azar.nextInt(alto) - lado / 2, lado, lado);
+            }
+        } finally {
+            g.dispose();
+        }
+        try (ByteArrayOutputStream salida = new ByteArrayOutputStream()) {
+            ImageIO.write(imagen, "jpg", salida);
+            return salida.toByteArray();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static Color color(Random azar) {
+        return new Color(azar.nextInt(256), azar.nextInt(256), azar.nextInt(256));
+    }
+
+    private void esperar() {
+        try {
+            Thread.sleep(latencia);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Render interrumpido", e);
+        }
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cdn/ImagenService.java"><code>package lab.cdn;
+
+import org.springframework.stereotype.Service;
+
+/** Versión tradicional: cada petición que llega genera su imagen. */
+@Service
+public class ImagenService {
+
+    private final Renderizador renderizador;
+
+    public ImagenService(Renderizador renderizador, CdnProps props) {
+        this.renderizador = renderizador;
+    }
+
+    public byte[] obtener(Foto foto, int ancho) {
+        return renderizador.render(foto, ancho);
+    }
+}</code></pre>
+<details class="solution" data-toc="skip">
+  <summary>Ver CdnApplication, CdnProps, Catalogo, Contadores y Renderizador</summary>
+  <div class="solution-body">
+<pre data-lang="java" data-file="src/main/java/lab/cdn/CdnApplication.java"><code>package lab.cdn;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
+
+@SpringBootApplication
+@ConfigurationPropertiesScan
+public class CdnApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(CdnApplication.class, args);
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cdn/CdnProps.java"><code>package lab.cdn;
+
+import java.time.Duration;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@ConfigurationProperties("cdn")
+public record CdnProps(String token, Duration frescura, Duration latencia, boolean bugPrivado,
+                       int maxRenders, Duration plazoRender) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cdn/Catalogo.java"><code>package lab.cdn;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.IntStream;
+import org.springframework.stereotype.Component;
+
+/** Ocho fotos en memoria. Al reiniciar el origen, todas vuelven a la versión 1. */
+@Component
+public class Catalogo {
+
+    public static final int TOTAL = 8;
+
+    private final ConcurrentHashMap&lt;Integer, Foto&gt; fotos = new ConcurrentHashMap&lt;&gt;();
+
+    public Catalogo() {
+        IntStream.rangeClosed(1, TOTAL).forEach(id -&gt; fotos.put(id, new Foto(id, 1)));
+    }
+
+    public Optional&lt;Foto&gt; buscar(int id) {
+        return Optional.ofNullable(fotos.get(id));
+    }
+
+    public List&lt;Foto&gt; todas() {
+        return IntStream.rangeClosed(1, TOTAL).mapToObj(fotos::get).toList();
+    }
+
+    public Optional&lt;Foto&gt; reemplazar(int id) {
+        return Optional.ofNullable(
+                fotos.computeIfPresent(id, (k, f) -&gt; new Foto(k, f.version() + 1)));
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cdn/Contadores.java"><code>package lab.cdn;
+
+import java.util.concurrent.atomic.LongAdder;
+import org.springframework.stereotype.Component;
+
+/** Lo que llegó de verdad al origen. Es la prueba de que la caché trabaja. */
+@Component
+public class Contadores {
+
+    private final LongAdder peticiones = new LongAdder();
+    private final LongAdder renders = new LongAdder();
+
+    public void peticion() {
+        peticiones.increment();
+    }
+
+    public void render() {
+        renders.increment();
+    }
+
+    public long peticiones() {
+        return peticiones.sum();
+    }
+
+    public long renders() {
+        return renders.sum();
+    }
+
+    public void reiniciar() {
+        peticiones.reset();
+        renders.reset();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cdn/Renderizador.java"><code>package lab.cdn;
+
+/** Lo caro del origen. Las pruebas lo cambian por uno de mentira. */
+public interface Renderizador {
+
+    byte[] render(Foto foto, int ancho);
+}</code></pre>
+  </div>
+</details>
+<pre data-lang="yaml" data-file="src/main/resources/application.yaml"><code>server:
+  port: 8080
+  shutdown: graceful
+
+spring:
+  application:
+    name: cdn
+  threads:
+    virtual:
+      enabled: true
+  web:
+    resources:
+      cache:
+        cachecontrol:
+          max-age: 60s
+          cache-public: true
+
+cdn:
+  token: ${CDN_TOKEN:laboratorio-a26}
+  # Cuánto dura fresca una imagen pedida sin versión.
+  frescura: ${CDN_FRESCURA:60s}
+  # Espera artificial al generar, para que las carreras se vean.
+  latencia: ${CDN_LATENCIA:0ms}
+  # Falla 1: el origen olvida que la cuenta es privada.
+  bug-privado: ${CDN_BUG_PRIVADO:false}
+  # Cuántas imágenes se generan a la vez y cuánto espera una petición (versión con hilos).
+  max-renders: 4
+  plazo-render: 5s</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Imágenes generadas a partir de una semilla, sin archivos ni base de datos.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Guardar fotos reales en disco o en un almacén. Es lo que haría una galería de verdad (<a href="a11-album.html">A11</a>), y no cambia nada de lo que aquí se estudia.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>El catálogo vive en memoria: al reiniciar el origen las versiones vuelven a 1, y un navegador que guardó la <code>v=2</code> como inmutable tendrá bytes que ya no corresponden. Con versiones persistidas no pasa.</dd></div>
+</dl>
+<h3 id="paso-cabeceras">Paso 2. Cabeceras: el contrato con cualquier caché</h3>
+<p>Nginx, el Worker y el navegador no saben nada de tus fotos. Solo leen cabeceras. <code>Cache-Control</code> dice cuánto dura <a href="../modules/m04-cache.html#invalidacion">fresca</a> una copia y qué hacer cuando vence, y el <a href="../modules/m02-apis.html#etag">ETag</a> permite preguntar "¿sigue siendo esta?" sin volver a bajarla.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 152" role="img" aria-labelledby="a26f3t a26f3d">
+<title id="a26f3t">La vida de una copia de una imagen sin versión</title>
+<desc id="a26f3d">De 0 a 60 segundos la copia es fresca. De 60 a 360 puede entregarse vencida mientras se renueva. Hasta 86 460 segundos puede entregarse si el origen falla.</desc>
+<defs><marker id="a26f3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<path class="sim-axis" d="M40 96 H730"/>
+<rect class="dg-ok" x="40" y="54" width="120" height="34" rx="6"/>
+<rect class="dg-warnbox" x="160" y="54" width="300" height="34" rx="6"/>
+<rect class="dg-box" x="460" y="54" width="270" height="34" rx="6"/>
+<text class="dg-label" x="100" y="76" text-anchor="middle">fresca</text>
+<text class="dg-label" x="310" y="76" text-anchor="middle">vencida: se entrega y se renueva</text>
+<text class="dg-label" x="595" y="76" text-anchor="middle">solo si el origen falla</text>
+<text class="dg-tiny" x="40" y="114" text-anchor="middle">0 s</text>
+<text class="dg-tiny" x="160" y="114" text-anchor="middle">60 s</text>
+<text class="dg-tiny" x="460" y="114" text-anchor="middle">360 s</text>
+<text class="dg-tiny" x="730" y="114" text-anchor="middle">86 460 s</text>
+<text class="dg-tiny dg-mono" x="100" y="36" text-anchor="middle">max-age=60</text>
+<text class="dg-tiny dg-mono" x="310" y="36" text-anchor="middle">stale-while-revalidate=300</text>
+<text class="dg-tiny dg-mono" x="595" y="36" text-anchor="middle">stale-if-error=86400</text>
+<text class="dg-small" x="40" y="140" text-anchor="start">La escala no es proporcional. Las dos ventanas de gracia empiezan cuando vence max-age.</text>
+</svg>
+</div>
+<figcaption><b>Figura A26.3.</b> Lo que pide la URL sin <code>v</code>. Los 360 y 86 460 salen de sumar cada ventana a los 60 de <code>max-age</code>.</figcaption>
+</figure>
+<p>Con <code>?v=</code> el problema desaparece: cambiar la foto cambia la URL, así que la copia vieja no hay que retirarla, simplemente nadie la pide. Esa URL puede llevar <code>max-age=31536000, immutable</code>.</p>
+<pre data-lang="java" data-file="src/main/java/lab/cdn/ImagenController.java"><code>package lab.cdn;
+
+import java.time.Duration;
+import java.util.Set;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+public class ImagenController {
+
+    /** Lista cerrada: un ancho libre deja crear entradas de caché sin fin. */
+    static final Set&lt;Integer&gt; ANCHOS = Set.of(320, 640, 1200);
+
+    private final Catalogo catalogo;
+    private final ImagenService imagenes;
+    private final Contadores contadores;
+    private final CdnProps props;
+
+    public ImagenController(Catalogo catalogo, ImagenService imagenes, Contadores contadores,
+                            CdnProps props) {
+        this.catalogo = catalogo;
+        this.imagenes = imagenes;
+        this.contadores = contadores;
+        this.props = props;
+    }
+
+    @GetMapping("/img/{id}")
+    public ResponseEntity&lt;byte[]&gt; imagen(
+            @PathVariable int id,
+            @RequestParam(defaultValue = "640") int w,
+            @RequestParam(required = false) Integer v,
+            @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) String siNo) {
+        contadores.peticion();
+        if (!ANCHOS.contains(w)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "w debe ser 320, 640 o 1200");
+        }
+        Foto foto = catalogo.buscar(id)
+                .filter(f -&gt; v == null || v == f.version())
+                .orElseThrow(() -&gt; new ResponseStatusException(HttpStatus.NOT_FOUND));
+        CacheControl politica = v == null ? sinVersion() : conVersion();
+        String etag = foto.etag(w);
+        if (Condicional.coincide(siNo, etag)) {
+            // 304: ni se genera la imagen ni viajan bytes.
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(politica).eTag(etag).build();
+        }
+        return ResponseEntity.ok()
+                .cacheControl(politica)
+                .eTag(etag)
+                .contentType(MediaType.IMAGE_JPEG)
+                .body(imagenes.obtener(foto, w));
+    }
+
+    /** La URL puede cambiar de contenido: fresca poco tiempo y vencida aceptable un rato. */
+    private CacheControl sinVersion() {
+        return CacheControl.maxAge(props.frescura())
+                .cachePublic()
+                .staleWhileRevalidate(Duration.ofMinutes(5))
+                .staleIfError(Duration.ofDays(1));
+    }
+
+    /** La URL lleva la versión: su contenido no cambia nunca. */
+    private static CacheControl conVersion() {
+        return CacheControl.maxAge(Duration.ofDays(365)).cachePublic().immutable();
+    }
+}</code></pre>
+<ul>
+<li><b>Lista cerrada de anchos.</b> Con un <code>w</code> libre, cualquiera crea entradas nuevas a voluntad y obliga al origen a generar cada una.</li>
+<li><b>El 304 sale antes de <code>imagenes.obtener</code>.</b> Revalidar cuesta una comparación de texto.</li>
+<li><b>El ETag es fuerte y no depende de la máquina que responde</b>, mientras todas las instancias usen la misma versión de Java. Si la compresión JPEG cambiara entre versiones, dos instancias darían bytes distintos con el mismo ETag.</li>
+</ul>
+<pre data-lang="java" data-file="src/main/java/lab/cdn/Condicional.java"><code>package lab.cdn;
+
+/** La comparación de If-None-Match que pide HTTP: débil, sobre una lista separada por comas. */
+final class Condicional {
+
+    private Condicional() {
+    }
+
+    static boolean coincide(String ifNoneMatch, String etag) {
+        if (ifNoneMatch == null) {
+            return false;
+        }
+        for (String parte : ifNoneMatch.split(",")) {
+            String candidato = parte.strip();
+            if (candidato.startsWith("W/")) {
+                candidato = candidato.substring(2);
+            }
+            if (candidato.equals("*") || candidato.equals(etag)) {
+                return true;
+            }
+        }
+        return false;
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cdn/GaleriaController.java"><code>package lab.cdn;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.stream.Collectors;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class GaleriaController {
+
+    public record Entrada(int id, int version, String url) {
+    }
+
+    private final Catalogo catalogo;
+    private final Contadores contadores;
+
+    public GaleriaController(Catalogo catalogo, Contadores contadores) {
+        this.catalogo = catalogo;
+        this.contadores = contadores;
+    }
+
+    @GetMapping("/fotos")
+    public ResponseEntity&lt;List&lt;Entrada&gt;&gt; fotos(
+            @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) String siNo) {
+        contadores.peticion();
+        List&lt;Foto&gt; fotos = catalogo.todas();
+        String etag = "\"g" + fotos.stream()
+                .map(f -&gt; Integer.toString(f.version()))
+                .collect(Collectors.joining("-")) + "\"";
+        CacheControl politica = CacheControl.maxAge(Duration.ofSeconds(5))
+                .cachePublic()
+                .staleWhileRevalidate(Duration.ofSeconds(30));
+        if (Condicional.coincide(siNo, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .cacheControl(politica).eTag(etag).build();
+        }
+        List&lt;Entrada&gt; cuerpo = fotos.stream()
+                .map(f -&gt; new Entrada(f.id(), f.version(),
+                        "/img/" + f.id() + "?w=640&amp;v=" + f.version()))
+                .toList();
+        return ResponseEntity.ok().cacheControl(politica).eTag(etag).body(cuerpo);
+    }
+}</code></pre>
+<p>La lista dura poco porque es lo que anuncia las versiones nuevas: cinco segundos frescos, treinta vencidos mientras se renueva. La página la lee y arma cada <code>&lt;img&gt;</code> con URLs inmutables.</p>
+<details class="solution" data-toc="skip">
+  <summary>Ver static/index.html</summary>
+  <div class="solution-body">
+<pre data-lang="html" data-file="src/main/resources/static/index.html"><code>&lt;!doctype html&gt;
+&lt;html lang="es"&gt;
+&lt;head&gt;
+  &lt;meta charset="utf-8"&gt;
+  &lt;meta name="viewport" content="width=device-width, initial-scale=1"&gt;
+  &lt;title&gt;Galería&lt;/title&gt;
+  &lt;style&gt;
+    body { font-family: system-ui, sans-serif; margin: 24px; }
+    #galeria { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+    #galeria img { width: 100%; height: auto; border-radius: 8px; }
+  &lt;/style&gt;
+&lt;/head&gt;
+&lt;body&gt;
+  &lt;h1&gt;Galería&lt;/h1&gt;
+  &lt;div id="galeria"&gt;&lt;/div&gt;
+  &lt;script&gt;
+    fetch('/fotos')
+      .then((r) =&gt; r.json())
+      .then((fotos) =&gt; {
+        const galeria = document.getElementById('galeria');
+        for (const f of fotos) {
+          const img = document.createElement('img');
+          img.width = 640;
+          img.height = 426;
+          img.alt = 'Foto ' + f.id;
+          img.loading = 'lazy';
+          img.srcset = [320, 640, 1200]
+            .map((w) =&gt; '/img/' + f.id + '?w=' + w + '&amp;v=' + f.version + ' ' + w + 'w')
+            .join(', ');
+          img.sizes = '(min-width: 560px) 320px, 100vw';
+          img.src = f.url;
+          galeria.append(img);
+        }
+      });
+  &lt;/script&gt;
+&lt;/body&gt;
+&lt;/html&gt;</code></pre>
+  </div>
+</details>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Poco tiempo para lo que puede cambiar en la misma URL y un año para lo que lleva la versión en la URL.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Un <code>max-age</code> largo para todo y purgar al cambiar. La purga llega a tu CDN, pero no a las cachés de los navegadores, que ya tienen su copia.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd><code>immutable</code> en una URL cuyo contenido sí cambia: no hay forma de retirar esa copia de los navegadores antes de que venza.</dd></div>
+</dl>
+<h3 id="paso-privado">Paso 3. Lo que nunca se comparte, y la administración</h3>
+<p><code>/privado/cuenta</code> responde distinto según la cookie. Una caché identifica una respuesta por su URL, no por quién pregunta: si la guarda, la siguiente persona recibe los datos de la anterior. El origen lo prohíbe con <code>private, no-store</code> y declara <code>Vary: Cookie</code>.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 160" role="img" aria-labelledby="a26f4t a26f4d">
+<title id="a26f4t">La misma URL con dos personas</title>
+<desc id="a26f4d">Sin las cabeceras, la caché guarda la respuesta de Ana y se la entrega a Beto. Con private, no-store no guarda nada y cada petición llega al origen.</desc>
+<defs><marker id="a26f4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="128" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="128" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">Cabeceras copiadas de las imágenes</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">private, no-store</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">Ana pide /privado/cuenta</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">La caché guarda la respuesta</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">Beto pide la misma URL</text>
+<text class="dg-small" x="32" y="126" text-anchor="start">Beto recibe las favoritas de Ana</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">Ana pide /privado/cuenta</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">private, no-store: no se guarda</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">Beto pide la misma URL</text>
+<text class="dg-small" x="405" y="126" text-anchor="start">El origen responde con lo de Beto</text>
+</svg>
+</div>
+<figcaption><b>Figura A26.4.</b> Es la falla 1. Con datos reales es una filtración, no un fallo de rendimiento.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/cdn/CuentaController.java"><code>package lab.cdn;
+
+import java.util.List;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+/**
+ * Una respuesta distinta por persona. La cookie "usuario" NO es autenticación:
+ * solo sirve para ver qué pasa si una caché comparte esta respuesta.
+ */
+@RestController
+public class CuentaController {
+
+    public record Cuenta(String usuario, List&lt;Integer&gt; favoritas) {
+    }
+
+    private final Contadores contadores;
+    private final boolean bug;
+
+    public CuentaController(Contadores contadores, CdnProps props) {
+        this.contadores = contadores;
+        this.bug = props.bugPrivado();
+    }
+
+    @GetMapping("/privado/cuenta")
+    public ResponseEntity&lt;Cuenta&gt; cuenta(@CookieValue(value = "usuario", required = false) String usuario) {
+        contadores.peticion();
+        if (usuario == null || usuario.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+        int base = Math.floorMod(usuario.hashCode(), Catalogo.TOTAL);
+        Cuenta cuenta = new Cuenta(usuario, List.of(base + 1, (base + 3) % Catalogo.TOTAL + 1));
+        if (bug) {
+            // El error: alguien copió las cabeceras de las imágenes.
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.maxAge(java.time.Duration.ofMinutes(1)).cachePublic())
+                    .body(cuenta);
+        }
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore().cachePrivate())
+                .header(HttpHeaders.VARY, HttpHeaders.COOKIE)
+                .body(cuenta);
+    }
+}</code></pre>
+<p>La rama <code>bug</code> existe para provocar la falla desde fuera con <code>BUG_PRIVADO=true</code>. Ese código no tendría lugar en una aplicación real. Lo que sí es real es la forma del error: alguien reutiliza las cabeceras de un endpoint público.</p>
+<pre data-lang="java" data-file="src/main/java/lab/cdn/AdminController.java"><code>package lab.cdn;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Map;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/admin")
+public class AdminController {
+
+    private final Catalogo catalogo;
+    private final Contadores contadores;
+    private final byte[] token;
+
+    public AdminController(Catalogo catalogo, Contadores contadores, CdnProps props) {
+        this.catalogo = catalogo;
+        this.contadores = contadores;
+        this.token = props.token().getBytes(StandardCharsets.UTF_8);
+    }
+
+    @PostMapping("/fotos/{id}/reemplazar")
+    public Foto reemplazar(@PathVariable int id,
+                           @RequestHeader(value = "X-Token", defaultValue = "") String recibido) {
+        exigir(recibido);
+        return catalogo.reemplazar(id)
+                .orElseThrow(() -&gt; new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
+    @GetMapping("/contadores")
+    public Map&lt;String, Long&gt; contadores(
+            @RequestHeader(value = "X-Token", defaultValue = "") String recibido) {
+        exigir(recibido);
+        return Map.of("peticiones", contadores.peticiones(), "renders", contadores.renders());
+    }
+
+    @DeleteMapping("/contadores")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void reiniciar(@RequestHeader(value = "X-Token", defaultValue = "") String recibido) {
+        exigir(recibido);
+        contadores.reiniciar();
+    }
+
+    private void exigir(String recibido) {
+        if (!MessageDigest.isEqual(token, recibido.getBytes(StandardCharsets.UTF_8))) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        }
+    }
+}</code></pre>
+<p>El token se compara con <code>MessageDigest.isEqual</code>, que no termina antes cuando difiere el primer byte. Además, Nginx responde 404 a todo <code>/admin/</code>: la administración solo se alcanza por <code>:8081</code>.</p>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>El origen declara qué es privado, y la CDN tiene además su propia regla para <code>/privado/</code> (paso 4).</dd></div>
+<div><dt>Lo que descartas</dt><dd>Confiar en una sola de las dos. Cada una es una línea que alguien puede borrar sin que ninguna prueba de la otra falle.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Una ruta nueva con datos personales fuera de <code>/privado/</code> solo tiene la defensa del origen.</dd></div>
+</dl>
+<h3 id="paso-nginx">Paso 4. Nginx como caché</h3>
+<p><code>proxy_cache</code> convierte un proxy inverso en una caché en disco. <code>proxy_cache_path</code> reserva el directorio y una zona de memoria compartida con las claves. El nombre de cada archivo es el MD5 de la clave, y <code>levels=1:2</code> reparte los archivos en subdirectorios. <a href="https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_path" rel="noopener">proxy_cache_path</a> <span class="badge badge--doc">Documentado</span></p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 240" role="img" aria-labelledby="a26f5t a26f5d">
+<title id="a26f5t">De la clave al archivo en disco</title>
+<desc id="a26f5d">La clave se pasa por MD5. El resultado da la ruta del archivo, con un directorio de un carácter y otro de dos. El archivo contiene la información de vigencia, la clave, las cabeceras y el cuerpo.</desc>
+<defs><marker id="a26f5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" x="20" y="40" width="250" height="56" rx="8" style="--c: var(--l-edge)"/><text class="dg-label" x="145" y="64" text-anchor="middle">Clave</text><text class="dg-tiny dg-mono" x="145" y="80" text-anchor="middle">httporigen/img/1?w=640</text>
+<rect class="dg-layer" x="320" y="40" width="140" height="56" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="390" y="64" text-anchor="middle">MD5</text><text class="dg-tiny dg-mono" x="390" y="80" text-anchor="middle">32 caracteres hex</text>
+<rect class="dg-layer" x="510" y="40" width="240" height="56" rx="8" style="--c: var(--l-cache)"/><text class="dg-label" x="630" y="64" text-anchor="middle">Archivo</text><text class="dg-tiny dg-mono" x="630" y="80" text-anchor="middle">fotos/c/29/…29c</text>
+<path class="dg-edge" d="M270 68 H318" marker-end="url(#a26f5a)"/>
+<path class="dg-edge" d="M460 68 H508" marker-end="url(#a26f5a)"/>
+<rect class="dg-box" x="510" y="128" width="240" height="96" rx="8"/>
+<text class="dg-tiny" x="522" y="150" text-anchor="start">cabecera de Nginx: hasta cuándo vale</text>
+<text class="dg-tiny" x="522" y="170" text-anchor="start">la clave, en texto</text>
+<text class="dg-tiny" x="522" y="190" text-anchor="start">cabeceras de la respuesta</text>
+<text class="dg-tiny" x="522" y="210" text-anchor="start">el cuerpo: el JPEG</text>
+<path class="dg-edge" d="M630 96 V126" marker-end="url(#a26f5a)"/>
+<text class="dg-small" x="20" y="150" text-anchor="start">El último carácter del MD5 nombra el primer directorio,</text>
+<text class="dg-small" x="20" y="170" text-anchor="start">y los dos anteriores, el segundo.</text>
+</svg>
+</div>
+<figcaption><b>Figura A26.5.</b> Una entrada de la caché es un archivo. Saberlo es lo que permite borrarla en el paso 6.</figcaption>
+</figure>
+<pre data-lang="nginx" data-file="nginx/default.conf.template"><code># La CDN casera: un proxy inverso con caché delante del origen.
+proxy_cache_path /var/cache/nginx/fotos levels=1:2 keys_zone=fotos:10m
+                 max_size=200m inactive=7d use_temp_path=off;
+
+upstream origen {
+    server origen:8080;
+    keepalive 32;
+}
+
+# 1 si la ruta es de un usuario concreto y no se puede compartir.
+map $uri $es_privado {
+    default      0;
+    ~^/privado/  1;
+}
+
+# 1 si quien pide trae el token de purga: Nginx salta la copia y la reemplaza.
+map $http_x_purgar $refrescar {
+    default         0;
+    "${LAB_TOKEN}"  1;
+}
+
+server {
+    listen 80;
+    server_tokens off;
+
+    location = /salud {
+        access_log off;
+        return 200 "ok";
+    }
+
+    # La administración del origen no se expone por la CDN.
+    location /admin/ {
+        return 404;
+    }
+
+    location / {
+        proxy_pass http://origen;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 10s;
+
+        proxy_cache fotos;
+        include /etc/nginx/lab/modo.conf;
+
+        # Solo para mirar: HIT, MISS, EXPIRED, STALE, UPDATING, REVALIDATED o BYPASS.
+        add_header X-Cache-Status $upstream_cache_status always;
+    }
+}</code></pre>
+<ul>
+<li>La imagen oficial pasa los archivos de <code>/etc/nginx/templates</code> por <code>envsubst</code> al arrancar. Solo reemplaza variables de entorno que existen, así que <code>$uri</code> o <code>$host</code> quedan como están.</li>
+<li><code>map $uri $es_privado</code> marca las rutas que no se comparten, y <code>map $http_x_purgar $refrescar</code> reconoce el token de purga.</li>
+<li><code>include /etc/nginx/lab/modo.conf</code> trae las líneas que deciden el comportamiento. Las fallas cambian ese archivo y nada más.</li>
+</ul>
+<pre data-lang="nginx" data-file="nginx/modos/bueno.conf"><code># La configuración correcta.
+proxy_cache_key "$scheme$proxy_host$uri$is_args$args";
+proxy_cache_valid 404 10s;
+proxy_cache_revalidate on;
+proxy_cache_bypass $refrescar $es_privado;
+proxy_no_cache $es_privado;
+proxy_cache_lock on;
+proxy_cache_lock_timeout 10s;
+proxy_cache_lock_age 10s;
+proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
+proxy_cache_background_update on;</code></pre>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Directiva</th><th>Qué hace</th></tr></thead>
+<tbody>
+<tr><td><code>proxy_cache_key</code></td><td>La identidad de una copia. Lleva la ruta y los parámetros. Es el valor por defecto, escrito para que se vea.</td></tr>
+<tr><td><code>proxy_cache_valid 404 10s</code></td><td>Cuánto guardar un 404, que llega sin cabeceras de caché. Para el resto manda <code>Cache-Control</code>, que tiene prioridad sobre esta directiva.</td></tr>
+<tr><td><code>proxy_cache_revalidate</code></td><td>Al vencer una copia, pregunta al origen con <code>If-None-Match</code>. Un 304 la renueva sin transferir el cuerpo.</td></tr>
+<tr><td><code>proxy_cache_bypass</code></td><td>Cuándo no responder desde la copia.</td></tr>
+<tr><td><code>proxy_no_cache</code></td><td>Cuándo no guardar la respuesta.</td></tr>
+<tr><td><code>proxy_cache_lock</code></td><td>Ante varios misses de la misma clave, deja pasar uno al origen y los demás esperan.</td></tr>
+<tr><td><code>lock_timeout</code> y <code>lock_age</code></td><td>Cuánto espera cada petición antes de ir al origen por su cuenta (sin guardar), y a los cuántos segundos se deja pasar otra porque la primera no termina. Los dos valen 5&#8239;s por defecto.</td></tr>
+<tr><td><code>proxy_cache_use_stale</code></td><td>En qué casos entregar una copia vencida: errores, demoras, 5xx del origen y mientras otra petición la está renovando.</td></tr>
+<tr><td><code>proxy_cache_background_update</code></td><td>Entrega la copia vencida y la renueva con una subpetición aparte.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Lo que Nginx respeta sin configurar nada <a href="https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_valid" rel="noopener">documentación de Nginx</a> <span class="badge badge--doc">Documentado</span>: no guarda respuestas con <code>Set-Cookie</code> ni con <code>Vary: *</code>, obedece <code>Cache-Control</code> y <code>Expires</code>, y con otro valor de <code>Vary</code> guarda una copia distinta por cada valor de esa cabecera. También entiende <code>stale-while-revalidate</code> y <code>stale-if-error</code>, con menos prioridad que <code>proxy_cache_use_stale</code> <a href="https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_use_stale" rel="noopener">proxy_cache_use_stale</a> <span class="badge badge--doc">Documentado</span>.</p>
+<details class="solution" data-toc="skip">
+  <summary>Ver los cuatro modos rotos (se usan en las fallas)</summary>
+  <div class="solution-body">
+<pre data-lang="nginx" data-file="nginx/modos/privada.conf"><code># Falla 1: sin la regla que aparta /privado/. Solo quedan las cabeceras del origen.
+proxy_cache_key "$scheme$proxy_host$uri$is_args$args";
+proxy_cache_valid 404 10s;
+proxy_cache_revalidate on;
+proxy_cache_bypass $refrescar;
+proxy_cache_lock on;
+proxy_cache_lock_timeout 10s;
+proxy_cache_lock_age 10s;
+proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
+proxy_cache_background_update on;</code></pre>
+<pre data-lang="nginx" data-file="nginx/modos/sin-variante.conf"><code># Falla 2: la clave olvida los parámetros. ?w=320 y ?w=1200 son la misma entrada.
+proxy_cache_key "$scheme$proxy_host$uri";
+proxy_cache_valid 404 10s;
+proxy_cache_revalidate on;
+proxy_cache_bypass $refrescar $es_privado;
+proxy_no_cache $es_privado;
+proxy_cache_lock on;
+proxy_cache_lock_timeout 10s;
+proxy_cache_lock_age 10s;
+proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
+proxy_cache_background_update on;</code></pre>
+<pre data-lang="nginx" data-file="nginx/modos/sin-stale.conf"><code># Falla 3: nunca sirve una copia vencida. Ignora Cache-Control para que
+# stale-while-revalidate y stale-if-error del origen no la salven.
+proxy_cache_key "$scheme$proxy_host$uri$is_args$args";
+proxy_ignore_headers Cache-Control;
+proxy_cache_valid 200 5s;
+proxy_cache_bypass $refrescar $es_privado;
+proxy_no_cache $es_privado;
+proxy_cache_lock on;
+proxy_cache_use_stale off;</code></pre>
+<pre data-lang="nginx" data-file="nginx/modos/sin-lock.conf"><code># Falla 4: sin candado. Cada miss simultáneo de la misma clave llega al origen.
+proxy_cache_key "$scheme$proxy_host$uri$is_args$args";
+proxy_cache_valid 404 10s;
+proxy_cache_revalidate on;
+proxy_cache_bypass $refrescar $es_privado;
+proxy_no_cache $es_privado;
+proxy_cache_lock off;
+proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
+proxy_cache_background_update on;</code></pre>
+  </div>
+</details>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Que mande el origen con sus cabeceras, y que Nginx añada solo lo que el origen no puede decir: el candado, la regla de privados y la purga.</dd></div>
+<div><dt>Lo que descartas</dt><dd><code>proxy_ignore_headers Cache-Control</code> con tiempos puestos en Nginx. Funciona para un origen que no puedes cambiar, y deja de respetar <code>private</code>.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Una respuesta sin <code>Cache-Control</code> y sin <code>proxy_cache_valid</code> para su código no se guarda, y el síntoma es un <code>MISS</code> eterno.</dd></div>
+</dl>
+<h3 id="paso-estados">Paso 5. Leer X-Cache-Status</h3>
+<p>Levanta todo y pide dos veces la misma imagen. La cabecera <code>X-Cache-Status</code> dice de dónde salió cada respuesta.</p>
+<pre data-lang="bash"><code>curl -s -o /dev/null -D - 'http://localhost:8080/img/1?w=320' | grep -i -E 'x-cache|etag|cache-control'
+curl -s -o /dev/null -D - 'http://localhost:8080/img/1?w=320' | grep -i -E 'x-cache|etag|cache-control'</code></pre>
+<p>La primera tiene que decir <code>MISS</code> y la segunda <code>HIT</code>, con el mismo ETag. Pide con <code>-H 'If-None-Match: "f1-v1-w320"'</code> y tiene que responder 304 sin cuerpo.</p>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Estado</th><th>Qué pasó</th><th>¿Tocó el origen?</th></tr></thead>
+<tbody>
+<tr><td><code>MISS</code></td><td>No había copia.</td><td>Sí</td></tr>
+<tr><td><code>HIT</code></td><td>Copia fresca.</td><td>No</td></tr>
+<tr><td><code>STALE</code></td><td>Copia vencida, entregada porque el origen falló o porque la respuesta lo permite.</td><td>Se intentó o se está intentando</td></tr>
+<tr><td><code>UPDATING</code></td><td>Copia vencida, entregada mientras otra petición la renueva.</td><td>Esta petición no</td></tr>
+<tr><td><code>REVALIDATED</code></td><td>Estaba vencida y el origen dijo que no cambió.</td><td>Sí, con un 304</td></tr>
+<tr><td><code>EXPIRED</code></td><td>Estaba vencida y el origen mandó una nueva.</td><td>Sí</td></tr>
+<tr><td><code>BYPASS</code></td><td>Una regla mandó ignorar la copia.</td><td>Sí</td></tr>
+</tbody>
+</table>
+</div>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 478" role="img" aria-labelledby="a26f6t a26f6d">
+<title id="a26f6t">Miss, hit y copia vencida con renovación por detrás</title>
+<desc id="a26f6d">La primera petición llega al origen. La segunda sale de la copia. Pasados 60 segundos, Nginx entrega la copia vencida y revalida por detrás con If-None-Match; el origen responde 304.</desc>
+<defs><marker id="a26f6-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a26f6-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a26f6-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a26f6-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">Navegador</text>
+<path class="dg-frame" d="M70.0 40 V468"/>
+<rect class="dg-box" x="323.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="385.0" y="29" text-anchor="middle" style="font-size:13.5px">Nginx</text>
+<path class="dg-frame" d="M385.0 40 V468"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">Origen</text>
+<path class="dg-frame" d="M700.0 40 V468"/>
+<path class="dg-edge" d="M73.0 72 L380.0 72" marker-end="url(#a26f6-a)"/>
+<rect x="168.7" y="55" width="117.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="66" text-anchor="middle">GET /img/1?w=320</text>
+<path class="dg-edge" d="M388.0 106 L695.0 106" marker-end="url(#a26f6-a)"/>
+<rect x="483.7" y="89" width="117.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="100" text-anchor="middle">GET /img/1?w=320</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M697.0 140 L390.0 140" marker-end="url(#a26f6-r)"/>
+<rect x="503.5" y="123" width="78.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="134" text-anchor="middle">200 + ETag</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M382.0 174 L75.0 174" marker-end="url(#a26f6-r)"/>
+<rect x="195.1" y="157" width="64.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="168" text-anchor="middle">200 MISS</text>
+<path class="dg-edge" d="M73.0 208 L380.0 208" marker-end="url(#a26f6-a)"/>
+<rect x="181.9" y="191" width="91.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="202" text-anchor="middle">GET otra vez</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M382.0 242 L75.0 242" marker-end="url(#a26f6-r)"/>
+<rect x="198.4" y="225" width="58.199999999999996" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="236" text-anchor="middle">200 HIT</text>
+<path d="M20 274 H750" stroke="var(--fail)" stroke-width="1.2" stroke-dasharray="6 5"/>
+<rect x="235.0" y="263" width="300" height="22" rx="3" fill="var(--paper-sunk)"/>
+<text class="dg-small" x="385.0" y="278" text-anchor="middle" style="fill:var(--fail)">pasan más de 60 s</text>
+<path class="dg-edge" d="M73.0 310 L380.0 310" marker-end="url(#a26f6-a)"/>
+<rect x="181.9" y="293" width="91.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="304" text-anchor="middle">GET otra vez</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M382.0 344 L75.0 344" marker-end="url(#a26f6-r)"/>
+<rect x="191.8" y="327" width="71.4" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="338" text-anchor="middle">200 STALE</text>
+<path class="dg-edge" style="stroke:var(--l-queue);stroke-dasharray:6 4" d="M388.0 378 L695.0 378" marker-end="url(#a26f6-q)"/>
+<rect x="493.6" y="361" width="97.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="372" text-anchor="middle">If-None-Match</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M697.0 412 L390.0 412" marker-end="url(#a26f6-r)"/>
+<rect x="526.6" y="395" width="31.799999999999997" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="406" text-anchor="middle">304</text>
+</svg>
+</div>
+<figcaption><b>Figura A26.6.</b> Con <code>background_update</code>, quien pide justo después del vencimiento no paga la espera.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Publicar el estado de la caché en una cabecera.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Deducirlo de los tiempos de respuesta, que en tu máquina casi no cambian.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>La cabecera delata cómo está armada tu infraestructura. En producción se suele dejar solo en los logs.</dd></div>
+</dl>
+<h3 id="paso-purga">Paso 6. Purgar sin pagar por la purga</h3>
+<p>Nginx tiene <code>proxy_cache_purge</code>, pero solo en la versión comercial, NGINX Plus. <a href="https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_purge" rel="noopener">proxy_cache_purge</a> <span class="badge badge--doc">Documentado</span> En el Nginx libre no existe. Hay tres formas reales de retirar una copia, y sirven para cosas distintas.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="a26f7t a26f7d">
+<title id="a26f7t">Tres formas de retirar una copia</title>
+<desc id="a26f7d">Cambiar la URL con una versión deja la copia vieja sin pedidos. Renovar fuerza a Nginx a pedirla otra vez y reemplazarla. Borrar elimina el archivo.</desc>
+<defs><marker id="a26f7a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-cache)" x="20" y="20" width="216.667" height="70" rx="8"/>
+<text class="dg-label" x="128.33333333333331" y="46" text-anchor="middle">URL con versión</text>
+<text class="dg-tiny" x="128.33333333333331" y="66" text-anchor="middle">nadie pide ya la vieja</text>
+<path class="dg-edge" d="M238.667 55 H272.667" marker-end="url(#a26f7a)"/>
+<rect class="dg-layer" style="--c: var(--l-cache)" x="276.667" y="20" width="216.667" height="70" rx="8"/>
+<text class="dg-label" x="384.99999999999994" y="46" text-anchor="middle">Renovar</text>
+<text class="dg-tiny" x="384.99999999999994" y="66" text-anchor="middle">bypass: pide y reemplaza</text>
+<path class="dg-edge" d="M495.333 55 H529.333" marker-end="url(#a26f7a)"/>
+<rect class="dg-layer" style="--c: var(--l-cache)" x="533.333" y="20" width="216.667" height="70" rx="8"/>
+<text class="dg-label" x="641.6666666666666" y="46" text-anchor="middle">Borrar</text>
+<text class="dg-tiny" x="641.6666666666666" y="66" text-anchor="middle">rm del archivo MD5</text>
+</svg>
+</div>
+<figcaption><b>Figura A26.7.</b> Las tres actúan sobre tu Nginx. Ninguna toca lo que un navegador ya guardó.</figcaption>
+</figure>
+<pre data-lang="bash" data-file="scripts/purgar.sh"><code>#!/usr/bin/env bash
+# Purga sin NGINX Plus. Uso:
+#   ./scripts/purgar.sh renovar '/img/1?w=640'   pide la URL al origen y reemplaza la copia
+#   ./scripts/purgar.sh borrar  '/img/1?w=640'   borra el archivo de la copia
+source "$(dirname "$0")/lib.sh"
+
+accion=${1:?renovar o borrar}
+ruta=${2:?la ruta con sus parámetros, entre comillas}
+
+case "$accion" in
+  renovar)
+    mirar -H "X-Purgar: $LAB_TOKEN" "$CDN$ruta"
+    ;;
+  borrar)
+    # El nombre del archivo es el MD5 de la clave; levels=1:2 usa sus últimos caracteres.
+    md5=$(printf '%s' "httporigen$ruta" | md5sum | cut -c1-32)
+    archivo="/var/cache/nginx/fotos/${md5:31:1}/${md5:29:2}/$md5"
+    MSYS_NO_PATHCONV=1 docker compose exec -T cdn rm -f "$archivo"
+    echo "borrado $archivo"
+    ;;
+  *)
+    echo "acción desconocida: $accion" &gt;&amp;2
+    exit 1
+    ;;
+esac</code></pre>
+<pre data-lang="bash" data-file="scripts/lib.sh"><code>#!/usr/bin/env bash
+# Lo que comparten los scripts. Se corren desde la raíz del proyecto.
+set -euo pipefail
+
+CDN=http://localhost:8080
+ORIGEN=http://localhost:8081
+[ -f .env ] || { echo "falta .env: copia .env.example" &gt;&amp;2; exit 1; }
+LAB_TOKEN=$(grep '^LAB_TOKEN=' .env | cut -d= -f2- | tr -d '\r')
+
+# Recrea los contenedores: la caché vive dentro del de Nginx y empieza vacía.
+levantar() {
+  docker compose up -d --wait --force-recreate &gt;/dev/null
+  echo "-- arriba: modo=${CDN_MODO:-bueno} frescura=${FRESCURA:-60s} latencia=${LATENCIA:-0ms}"
+}
+
+# Estado, caché y ETag de una petición, sin el cuerpo.
+mirar() {
+  curl -s -o /dev/null -D - "$@" | tr -d '\r' \
+    | grep -iE '^(HTTP/|x-cache-status|etag|cache-control|content-length)' || true
+  echo
+}
+
+contadores() {
+  curl -s -H "X-Token: $LAB_TOKEN" "$ORIGEN/admin/contadores"
+  echo
+}
+
+reiniciar_contadores() {
+  curl -s -X DELETE -H "X-Token: $LAB_TOKEN" "$ORIGEN/admin/contadores"
+}
+
+restaurar() {
+  unset CDN_MODO FRESCURA LATENCIA BUG_PRIVADO
+  levantar
+}</code></pre>
+<p><b>Renovar</b> usa <code>proxy_cache_bypass</code>: cuando la petición trae el token, Nginx no responde desde la copia, va al origen y guarda lo que recibe. <b>Borrar</b> calcula el MD5 de la clave y elimina el archivo; sirve cuando el contenido ya no existe y no quieres ni la copia vencida. Pruébalo con la URL sin versión:</p>
+<pre data-lang="bash"><code>source .env
+curl -s -X POST -H "X-Token: $LAB_TOKEN" http://localhost:8081/admin/fotos/1/reemplazar; echo
+curl -s -o /dev/null -D - 'http://localhost:8080/img/1?w=320' | grep -i -E 'x-cache|etag'
+./scripts/purgar.sh renovar '/img/1?w=320'
+curl -s -o /dev/null -D - 'http://localhost:8080/img/1?w=320' | grep -i -E 'x-cache|etag'</code></pre>
+<p>Si todavía estaba fresca, la primera lectura sale con el ETag de <code>v1</code> aunque el origen ya va por <code>v2</code>. Después de renovar, sale <code>v2</code>. Cada ancho es una clave distinta: purgar una foto es purgar sus tres URLs.</p>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>URLs con versión para las imágenes, y renovar o borrar solo para lo que no puede llevar versión.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Un módulo de terceros que añada la purga: hay que compilar Nginx y mantenerlo al día.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>El script de borrado depende del formato de la clave y de <code>levels=1:2</code>. Si cambias uno sin cambiar el script, borra un archivo que no existe y no da error.</dd></div>
+</dl>
+<h3 id="paso-worker">Paso 7. Un Worker con la Cache API delante</h3>
+<p>Un Worker es código que corre en el borde, antes de tu origen (<a href="../modules/m28-cloudflare.html#workers">M28</a>). Su Cache API guarda respuestas en la caché del centro de datos donde se está ejecutando: <b>no se replica</b> a los demás, y <code>cache.delete</code> solo borra la copia local. Tampoco usa la caché por niveles. <a href="https://developers.cloudflare.com/workers/runtime-apis/cache/" rel="noopener">Cache API</a> <span class="badge badge--doc">Documentado</span> <a href="https://developers.cloudflare.com/workers/reference/how-the-cache-works/#cache-api" rel="noopener">cómo funciona la caché</a> <span class="badge badge--doc">Documentado</span></p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 232" role="img" aria-labelledby="a26f8t a26f8d">
+<title id="a26f8t">La Cache API es local a cada centro de datos</title>
+<desc id="a26f8d">El centro A tiene la copia guardada por el Worker. Los centros B y C no la tienen y van al origen. Guardar y borrar afectan solo al centro donde corre el Worker.</desc>
+<defs><marker id="a26f8a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" x="20" y="30" width="210" height="60" rx="8" style="--c: var(--l-edge)"/><text class="dg-label" x="125" y="56" text-anchor="middle">Centro de datos A</text><text class="dg-tiny dg-mono" x="125" y="72" text-anchor="middle">tiene la copia</text>
+<rect class="dg-layer" x="280" y="30" width="210" height="60" rx="8" style="--c: var(--l-edge)"/><text class="dg-label" x="385" y="56" text-anchor="middle">Centro de datos B</text><text class="dg-tiny dg-mono" x="385" y="72" text-anchor="middle">no la tiene</text>
+<rect class="dg-layer" x="540" y="30" width="210" height="60" rx="8" style="--c: var(--l-edge)"/><text class="dg-label" x="645" y="56" text-anchor="middle">Centro de datos C</text><text class="dg-tiny dg-mono" x="645" y="72" text-anchor="middle">no la tiene</text>
+<rect class="dg-layer" x="280" y="160" width="210" height="56" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="385" y="184" text-anchor="middle">Tu origen</text><text class="dg-tiny dg-mono" x="385" y="200" text-anchor="middle">o tu Nginx</text>
+<path class="dg-edge" d="M385 90 V158" marker-end="url(#a26f8a)"/><text class="dg-tiny" x="398" y="128" text-anchor="start">miss</text>
+<path class="dg-edge" d="M645 90 V188 H492" marker-end="url(#a26f8a)"/><text class="dg-tiny" x="658" y="128" text-anchor="start">miss</text>
+<text class="dg-small" x="125" y="120" text-anchor="middle">put y delete: solo aquí</text>
+</svg>
+</div>
+<figcaption><b>Figura A26.8.</b> Por eso una caché intermedia central, como tu Nginx, sigue haciendo falta detrás.</figcaption>
+</figure>
+<p>Dos cosas más que la API no hace y el código resuelve. Primero, <code>cache.put</code> y <code>cache.match</code> <b>no soportan</b> <code>stale-while-revalidate</code> ni <code>stale-if-error</code>: el Worker guarda la copia por más tiempo y anota hasta cuándo es fresca. Segundo, la clave es la URL que le des: si pasa tal cual la del navegador, <code>?basura=1</code> crea una entrada nueva cada vez.</p>
+<pre data-lang="js" data-file="worker/src/clave.js"><code>// Solo estos parámetros cambian la respuesta. Cualquier otro se descarta.
+const PARAMETROS = ['v', 'w'];
+
+/** URL normalizada: es la clave de caché y también lo que se le pide al origen. */
+export function claveDe(url, origen) {
+  const clave = new URL(url.pathname, origen);
+  for (const nombre of PARAMETROS) {
+    const valor = url.searchParams.get(nombre);
+    if (valor !== null) clave.searchParams.set(nombre, valor);
+  }
+  return clave.toString();
+}
+
+/** Segundos que dice una directiva de Cache-Control, o 0 si no está. */
+export function segundos(cacheControl, directiva) {
+  for (const parte of cacheControl.split(',')) {
+    const [nombre, valor] = parte.trim().split('=');
+    if (nombre.toLowerCase() === directiva) return Number(valor) || 0;
+  }
+  return 0;
+}
+
+export function sePuedeGuardar(respuesta) {
+  const politica = (respuesta.headers.get('Cache-Control') || '').toLowerCase();
+  return respuesta.status === 200
+    &amp;&amp; politica.includes('public')
+    &amp;&amp; !politica.includes('no-store')
+    &amp;&amp; !respuesta.headers.has('Set-Cookie');
+}</code></pre>
+<pre data-lang="js" data-file="worker/src/cache.js"><code>import { claveDe, segundos, sePuedeGuardar } from './clave.js';
+
+/**
+ * La Cache API no entiende stale-while-revalidate: se hace a mano.
+ * La copia se guarda por frescura + margen, y lleva anotado hasta cuándo es fresca.
+ */
+async function guardar(clave, respuesta) {
+  const politica = respuesta.headers.get('Cache-Control');
+  const fresca = segundos(politica, 'max-age');
+  const margen = segundos(politica, 'stale-while-revalidate');
+  const copia = new Response(respuesta.body, respuesta);
+  copia.headers.set('X-Politica', politica);
+  copia.headers.set('X-Fresca-Hasta', String(Date.now() + fresca * 1000));
+  copia.headers.set('Cache-Control', `public, max-age=${fresca + margen}`);
+  copia.headers.delete('X-Cache-Status');
+  await caches.default.put(clave, copia);
+}
+
+/** Devuelve al navegador la política del origen, no la que se usó para guardar. */
+function entregar(guardada, estado) {
+  const respuesta = new Response(guardada.body, guardada);
+  const politica = respuesta.headers.get('X-Politica');
+  if (politica) respuesta.headers.set('Cache-Control', politica);
+  respuesta.headers.delete('X-Politica');
+  respuesta.headers.delete('X-Fresca-Hasta');
+  respuesta.headers.set('X-Worker-Cache', estado);
+  return respuesta;
+}
+
+async function llenar(clave, ctx) {
+  // Sin las cabeceras del navegador: al origen se le pide siempre la respuesta entera.
+  const respuesta = await fetch(clave);
+  if (sePuedeGuardar(respuesta)) {
+    ctx.waitUntil(guardar(clave, respuesta.clone()));
+  }
+  return respuesta;
+}
+
+export async function servir(request, url, env, ctx) {
+  const clave = claveDe(url, env.ORIGEN);
+  // match responde 304 solo si las cabeceras condicionales de la petición coinciden.
+  const guardada = await caches.default.match(new Request(clave, { headers: request.headers }));
+  if (guardada) {
+    const hasta = Number(guardada.headers.get('X-Fresca-Hasta'));
+    if (Date.now() &lt; hasta) return entregar(guardada, 'HIT');
+    // Vencida dentro del margen: se entrega ya y se renueva por detrás.
+    ctx.waitUntil(llenar(clave, ctx).then((r) =&gt; r.body?.cancel()).catch(() =&gt; {}));
+    return entregar(guardada, 'STALE');
+  }
+  return entregar(await llenar(clave, ctx), 'MISS');
+}</code></pre>
+<p><code>ctx.waitUntil</code> deja que la respuesta salga ya y que el guardado o la renovación terminen después. <code>cache.match</code> entiende <code>If-None-Match</code> y devuelve un 304 cuando el ETag coincide.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 478" role="img" aria-labelledby="a26f9t a26f9d">
+<title id="a26f9t">El Worker: miss, hit y copia vencida</title>
+<desc id="a26f9d">Sin copia, el Worker pide a Nginx, responde y guarda con waitUntil. Con copia fresca responde solo. Con copia vencida dentro del margen entrega la vieja y renueva por detrás.</desc>
+<defs><marker id="a26f9-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a26f9-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a26f9-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a26f9-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">Navegador</text>
+<path class="dg-frame" d="M70.0 40 V468"/>
+<rect class="dg-box" x="218.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="280.0" y="29" text-anchor="middle" style="font-size:13.5px">Worker</text>
+<path class="dg-frame" d="M280.0 40 V468"/>
+<rect class="dg-box" x="428.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="490.0" y="29" text-anchor="middle" style="font-size:13.5px">Cache API</text>
+<path class="dg-frame" d="M490.0 40 V468"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">Nginx</text>
+<path class="dg-frame" d="M700.0 40 V468"/>
+<path class="dg-edge" d="M73.0 72 L275.0 72" marker-end="url(#a26f9-a)"/>
+<rect x="116.2" y="55" width="117.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="66" text-anchor="middle">GET /img/1?w=320</text>
+<path class="dg-edge" d="M283.0 106 L485.0 106" marker-end="url(#a26f9-a)"/>
+<rect x="342.7" y="89" width="84.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="100" text-anchor="middle">match: nada</text>
+<path class="dg-edge" d="M283.0 140 L695.0 140" marker-end="url(#a26f9-a)"/>
+<rect x="467.5" y="123" width="45.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="490.0" y="134" text-anchor="middle">fetch</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M697.0 174 L285.0 174" marker-end="url(#a26f9-r)"/>
+<rect x="474.1" y="157" width="31.799999999999997" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="490.0" y="168" text-anchor="middle">200</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M277.0 208 L75.0 208" marker-end="url(#a26f9-r)"/>
+<rect x="142.6" y="191" width="64.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="202" text-anchor="middle">200 MISS</text>
+<path class="dg-edge" style="stroke:var(--l-queue);stroke-dasharray:6 4" d="M283.0 242 L485.0 242" marker-end="url(#a26f9-q)"/>
+<rect x="329.5" y="225" width="111.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="236" text-anchor="middle">put (waitUntil)</text>
+<path d="M20 274 H750" stroke="var(--fail)" stroke-width="1.2" stroke-dasharray="6 5"/>
+<rect x="235.0" y="263" width="300" height="22" rx="3" fill="var(--paper-sunk)"/>
+<text class="dg-small" x="385.0" y="278" text-anchor="middle" style="fill:var(--fail)">más tarde, ya vencida</text>
+<path class="dg-edge" d="M73.0 310 L275.0 310" marker-end="url(#a26f9-a)"/>
+<rect x="159.1" y="293" width="31.799999999999997" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="304" text-anchor="middle">GET</text>
+<path class="dg-edge" d="M283.0 344 L485.0 344" marker-end="url(#a26f9-a)"/>
+<rect x="319.6" y="327" width="130.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="338" text-anchor="middle">match: copia vieja</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M277.0 378 L75.0 378" marker-end="url(#a26f9-r)"/>
+<rect x="139.3" y="361" width="71.4" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="372" text-anchor="middle">200 STALE</text>
+<path class="dg-edge" style="stroke:var(--l-queue);stroke-dasharray:6 4" d="M283.0 412 L695.0 412" marker-end="url(#a26f9-q)"/>
+<rect x="427.9" y="395" width="124.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="490.0" y="406" text-anchor="middle">fetch (waitUntil)</text>
+</svg>
+</div>
+<figcaption><b>Figura A26.9.</b> El mismo patrón de la figura A26.6, escrito a mano.</figcaption>
+</figure>
+<pre data-lang="js" data-file="worker/src/index.js"><code>import { servir } from './cache.js';
+import { claveDe } from './clave.js';
+import { servirDeR2 } from './r2.js';
+
+/** Borra una copia. Solo la del centro de datos que atiende esta petición. */
+async function purgar(request, url, env) {
+  if (request.method !== 'POST') {
+    return new Response('Usa POST', { status: 405, headers: { Allow: 'POST' } });
+  }
+  if (!env.PURGE_TOKEN || request.headers.get('X-Token') !== env.PURGE_TOKEN) {
+    return new Response('No autorizado', { status: 401 });
+  }
+  const destino = new URL(url.searchParams.get('url') || '/', url.origin);
+  const borrada = await caches.default.delete(claveDe(destino, env.ORIGEN));
+  return Response.json({ borrada });
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (url.pathname === '/_purgar') return purgar(request, url, env);
+    if (request.method !== 'GET' &amp;&amp; request.method !== 'HEAD') {
+      return new Response('Método no permitido', { status: 405, headers: { Allow: 'GET, HEAD' } });
+    }
+    if (url.pathname.startsWith('/admin/')) return new Response('No existe', { status: 404 });
+    if (url.pathname.startsWith('/privado/')) {
+      // Lo de una persona no pasa por la caché: va y vuelve con sus cabeceras.
+      const directa = await fetch(new Request(new URL(url.pathname + url.search, env.ORIGEN), request));
+      const respuesta = new Response(directa.body, directa);
+      respuesta.headers.set('X-Worker-Cache', 'BYPASS');
+      return respuesta;
+    }
+    if (url.pathname.startsWith('/r2/')) return servirDeR2(request, url, env, ctx);
+    return servir(request, url, env, ctx);
+  }
+};</code></pre>
+<details class="solution" data-toc="skip">
+  <summary>Ver r2.js (paso 8), package.json, wrangler.jsonc y .dev.vars.example</summary>
+  <div class="solution-body">
+<pre data-lang="js" data-file="worker/src/r2.js"><code>import { claveDe } from './clave.js';
+
+/** Objetos de R2 con la Cache API delante: el segundo pedido no vuelve a leer el bucket. */
+export async function servirDeR2(request, url, env, ctx) {
+  const clave = claveDe(url, env.ORIGEN);
+  const guardada = await caches.default.match(new Request(clave, { headers: request.headers }));
+  if (guardada) {
+    const respuesta = new Response(guardada.body, guardada);
+    respuesta.headers.set('X-Worker-Cache', 'HIT');
+    return respuesta;
+  }
+
+  const objeto = await env.GALERIA.get(decodeURIComponent(url.pathname.slice('/r2/'.length)));
+  if (objeto === null) return new Response('No existe', { status: 404 });
+
+  const cabeceras = new Headers();
+  objeto.writeHttpMetadata(cabeceras);
+  cabeceras.set('ETag', objeto.httpEtag);
+  cabeceras.set('Cache-Control', 'public, max-age=300');
+  const respuesta = new Response(objeto.body, { headers: cabeceras });
+  ctx.waitUntil(caches.default.put(clave, respuesta.clone()));
+  respuesta.headers.set('X-Worker-Cache', 'MISS');
+  return respuesta;
+}</code></pre>
+<pre data-lang="json" data-file="worker/package.json"><code>{
+  "name": "a26-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8787",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  }
+}</code></pre>
+<pre data-lang="json" data-file="worker/wrangler.jsonc"><code>{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "a26-cdn",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  // De dónde llena su caché. En local, el Nginx del compose.
+  "vars": { "ORIGEN": "http://127.0.0.1:8080" },
+  // En local, wrangler simula el bucket en disco: no hace falta cuenta.
+  "r2_buckets": [
+    { "binding": "GALERIA", "bucket_name": "a26-galeria" }
+  ]
+}</code></pre>
+<pre data-lang="bash" data-file="worker/.dev.vars.example"><code># Cópialo a .dev.vars. No se versiona.
+PURGE_TOKEN=laboratorio-a26</code></pre>
+  </div>
+</details>
+<p>Arráncalo en otra terminal, con Compose arriba:</p>
+<pre data-lang="bash"><code>cd worker
+cp .dev.vars.example .dev.vars   # y cambia PURGE_TOKEN
+npm install
+npm run dev
+# en otra terminal, dos veces:
+curl -s -o /dev/null -D - 'http://localhost:8787/img/1?w=320&amp;basura=1' | grep -i -E 'x-worker|cache-control'</code></pre>
+<p>La primera tiene que decir <code>X-Worker-Cache: MISS</code> y la segunda <code>HIT</code>, y lo mismo si cambias <code>basura</code>. El <code>Cache-Control</code> que ves es el del origen, no el que se usó para guardar.</p>
+<aside class="callout callout--def">
+<p class="callout-label">Si lo despliegas</p>
+<p>No hace falta para terminar el proyecto. La documentación dice que la Cache API funciona en Workers con dominio propio, y que en el editor del panel y en las vistas previas del Playground sus operaciones no tienen efecto <span class="badge badge--doc">Documentado</span>. Tu <code>ORIGEN</code> tendría que ser una URL pública. Cloudflare tiene además <a href="https://developers.cloudflare.com/workers/cache/" rel="noopener">Workers Caching</a>, otro mecanismo que responde desde la caché sin ejecutar el Worker.</p><p>Los límites de la Cache API: objetos de hasta 512&#8239;MB, y 50 llamadas por petición en el plan gratis o 1&#8239;000 en el de pago, compartidas con las subpeticiones. <a href="https://developers.cloudflare.com/workers/platform/limits/#cache-api-limits" rel="noopener">Límites</a> <span class="badge badge--doc">Documentado</span></p>
+</aside>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Cache API, con la clave <span class="no-autolink">normalizada</span> y el margen de vencimiento hecho a mano.</dd></div>
+<div><dt>Lo que descartas</dt><dd><code>fetch</code> con la caché de Cloudflare, que sí usa la caché por niveles y es lo que la documentación recomienda cuando el Worker está delante de un origen. Con la Cache API ves y controlas cada paso, que es lo que se quiere aprender.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Probar en local y creer que en producción hay una sola caché. Cada centro de datos tiene la suya, y la primera visita desde cada uno es un miss.</dd></div>
+</dl>
+<h3 id="paso-r2">Paso 8. R2 como origen de archivos</h3>
+<p>R2 es el almacén de objetos de Cloudflare (<a href="../modules/m09-objetos.html#arquitectura">M09</a>). El Worker lo lee con un <i>binding</i>, sin credenciales en el código, y con <code>writeHttpMetadata</code> y <code>httpEtag</code> devuelve el tipo y el ETag del objeto. <a href="https://developers.cloudflare.com/r2/api/workers/workers-api-reference/" rel="noopener">API de R2 en Workers</a> <span class="badge badge--doc">Documentado</span></p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="a26f10t a26f10d">
+<title id="a26f10t">Un objeto de R2 servido con caché delante</title>
+<desc id="a26f10d">El Worker busca en la Cache API. Si no está, lee el objeto del bucket, lo responde con su ETag y lo guarda.</desc>
+<defs><marker id="a26f10a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-db)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">GET /r2/foto.jpg</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">navegador</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#a26f10a)"/>
+<rect class="dg-layer" style="--c: var(--l-db)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">cache.match</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">¿hay copia?</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#a26f10a)"/>
+<rect class="dg-layer" style="--c: var(--l-db)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">GALERIA.get</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">solo si no la hay</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#a26f10a)"/>
+<rect class="dg-layer" style="--c: var(--l-db)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">put</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">guarda 300 s</text>
+</svg>
+</div>
+<figcaption><b>Figura A26.10.</b> La caché delante también ahorra lecturas del bucket.</figcaption>
+</figure>
+<p>El archivo <code>r2.js</code> está en el desplegable del paso 7. En local, Wrangler simula el bucket en disco. Sube una imagen tuya y pídela dos veces:</p>
+<pre data-lang="bash"><code>cd worker
+npx wrangler r2 object put a26-galeria/foto.jpg --file=../foto.jpg --content-type=image/jpeg --local
+curl -s -o /dev/null -D - http://localhost:8787/r2/foto.jpg | grep -i -E 'x-worker|etag|content-type'</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Un <code>max-age</code> fijo de 300&#8239;s para lo que sale de R2.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Guardar el <code>Cache-Control</code> en los metadatos de cada objeto, que es lo mejor cuando unos cambian y otros no.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Reemplazar un objeto con la misma clave deja la copia vieja hasta cinco minutos, y purgar solo alcanza al centro de datos que atiende la purga.</dd></div>
+</dl>
+<h2 id="decisiones">Decisiones guiadas</h2>
+<div data-exercise="a26-cdn"></div>
+<h2 id="comprueba">Cómo comprobar que funciona</h2>
+<h3 id="comprueba-pruebas">Las pruebas</h3>
+<p><code>./mvnw test</code> corre las pruebas del origen, sin Docker: las cabeceras por HTTP en un puerto real y la comparación de <code>If-None-Match</code>. Con la versión tradicional son 9 pruebas: 7 en <code>CabecerasTest</code> y 2 en <code>CondicionalTest</code>.</p>
+<pre data-lang="java" data-file="src/test/java/lab/cdn/CabecerasTest.java"><code>package lab.cdn;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.test.context.SpringBootTest;
+
+/** El contrato con la caché son las cabeceras: se prueban por HTTP, con un puerto real. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {"cdn.token=prueba", "cdn.latencia=0ms", "cdn.bug-privado=false"})
+class CabecerasTest {
+
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    @Value("${local.server.port}")
+    int puerto;
+
+    @Autowired
+    Contadores contadores;
+
+    @BeforeEach
+    void limpiar() {
+        contadores.reiniciar();
+    }
+
+    private HttpResponse&lt;byte[]&gt; pedir(String metodo, String ruta, String... cabeceras)
+            throws IOException, InterruptedException {
+        HttpRequest.Builder peticion = HttpRequest
+                .newBuilder(URI.create("http://localhost:" + puerto + ruta))
+                .method(metodo, HttpRequest.BodyPublishers.noBody());
+        if (cabeceras.length &gt; 0) {
+            peticion.headers(cabeceras);
+        }
+        return http.send(peticion.build(), HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    private static String cabecera(HttpResponse&lt;?&gt; r, String nombre) {
+        return r.headers().firstValue(nombre).orElse("");
+    }
+
+    @Test
+    void laImagenDeclaraComoCachearse() throws Exception {
+        var r = pedir("GET", "/img/1?w=320");
+
+        assertThat(r.statusCode()).isEqualTo(200);
+        assertThat(cabecera(r, "ETag")).isEqualTo("\"f1-v1-w320\"");
+        assertThat(cabecera(r, "Cache-Control"))
+                .contains("public", "max-age=60", "stale-while-revalidate=300", "stale-if-error=86400");
+    }
+
+    @Test
+    void conElMismoEtagResponde304SinGenerar() throws Exception {
+        var r = pedir("GET", "/img/1?w=320", "If-None-Match", "\"f1-v1-w320\"");
+
+        assertThat(r.statusCode()).isEqualTo(304);
+        assertThat(r.body()).isEmpty();
+        assertThat(contadores.renders()).isZero();
+    }
+
+    @Test
+    void laUrlConVersionEsInmutable() throws Exception {
+        var r = pedir("GET", "/img/2?w=640&amp;v=1");
+
+        assertThat(cabecera(r, "Cache-Control")).contains("max-age=31536000", "immutable");
+    }
+
+    @Test
+    void unAnchoFueraDeLaListaEsUn400() throws Exception {
+        assertThat(pedir("GET", "/img/1?w=641").statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void laCuentaNuncaSeComparte() throws Exception {
+        var r = pedir("GET", "/privado/cuenta", "Cookie", "usuario=ana");
+
+        assertThat(r.statusCode()).isEqualTo(200);
+        assertThat(cabecera(r, "Cache-Control")).contains("private", "no-store").doesNotContain("public");
+    }
+
+    @Test
+    void reemplazarSubeLaVersionYCambiaElEtag() throws Exception {
+        var admin = pedir("POST", "/admin/fotos/3/reemplazar", "X-Token", "prueba");
+
+        assertThat(admin.statusCode()).isEqualTo(200);
+        assertThat(cabecera(pedir("GET", "/img/3?w=320"), "ETag")).isEqualTo("\"f3-v2-w320\"");
+        assertThat(pedir("GET", "/img/3?w=320&amp;v=1").statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void sinTokenNoHayAdministracion() throws Exception {
+        assertThat(pedir("POST", "/admin/fotos/1/reemplazar").statusCode()).isEqualTo(401);
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/cdn/CondicionalTest.java"><code>package lab.cdn;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import org.junit.jupiter.api.Test;
+
+class CondicionalTest {
+
+    private static final String ETAG = "\"f1-v1-w320\"";
+
+    @Test
+    void comparaDebilYPorLista() {
+        assertThat(Condicional.coincide(ETAG, ETAG)).isTrue();
+        assertThat(Condicional.coincide("W/" + ETAG, ETAG)).isTrue();
+        assertThat(Condicional.coincide("\"otro\", " + ETAG, ETAG)).isTrue();
+        assertThat(Condicional.coincide("*", ETAG)).isTrue();
+    }
+
+    @Test
+    void sinCabeceraOConOtraNoCoincide() {
+        assertThat(Condicional.coincide(null, ETAG)).isFalse();
+        assertThat(Condicional.coincide("\"f1-v2-w320\"", ETAG)).isFalse();
+    }
+}</code></pre>
+<h3 id="comprueba-gatling">La carga</h3>
+<p>La simulación pide las 24 combinaciones de foto y ancho al azar: 20 usuarios de golpe y 100 por segundo durante 30 s, o sea 3&#8239;020 peticiones. Córrela contra Nginx y contra el origen, con la caché vacía y los contadores en cero antes de cada una.</p>
+<pre data-lang="java" data-file="src/test/java/lab/cdn/GaleriaSimulation.java"><code>package lab.cdn;
+
+import static io.gatling.javaapi.core.CoreDsl.atOnceUsers;
+import static io.gatling.javaapi.core.CoreDsl.constantUsersPerSec;
+import static io.gatling.javaapi.core.CoreDsl.global;
+import static io.gatling.javaapi.core.CoreDsl.listFeeder;
+import static io.gatling.javaapi.core.CoreDsl.scenario;
+import static io.gatling.javaapi.http.HttpDsl.http;
+import static io.gatling.javaapi.http.HttpDsl.status;
+
+import io.gatling.javaapi.core.ScenarioBuilder;
+import io.gatling.javaapi.core.Simulation;
+import io.gatling.javaapi.http.HttpProtocolBuilder;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.IntStream;
+
+/**
+ * Carga sobre la galería. Por defecto va a Nginx; con -Dobjetivo=http://localhost:8081
+ * va directo al origen, para comparar.
+ */
+public class GaleriaSimulation extends Simulation {
+
+    private final HttpProtocolBuilder protocolo =
+            http.baseUrl(System.getProperty("objetivo", "http://localhost:8080"));
+
+    private final List&lt;Map&lt;String, Object&gt;&gt; fotos = IntStream.rangeClosed(1, 8)
+            .boxed()
+            .flatMap(id -&gt; IntStream.of(320, 640, 1200)
+                    .mapToObj(w -&gt; Map.&lt;String, Object&gt;of("id", id, "w", w)))
+            .toList();
+
+    private final ScenarioBuilder mirar = scenario("mirar la galería")
+            .feed(listFeeder(fotos).random())
+            .exec(http("imagen").get("/img/#{id}?w=#{w}").check(status().is(200)));
+
+    {
+        setUp(mirar.injectOpen(atOnceUsers(20), constantUsersPerSec(100).during(30)))
+                .protocols(protocolo)
+                .assertions(global().failedRequests().percent().is(0.0));
+    }
+}</code></pre>
+<pre data-lang="bash"><code>docker compose up -d --wait --force-recreate
+source .env
+curl -s -X DELETE -H "X-Token: $LAB_TOKEN" http://localhost:8081/admin/contadores
+./mvnw gatling:test
+curl -s -H "X-Token: $LAB_TOKEN" http://localhost:8081/admin/contadores; echo
+# lo mismo, sin CDN:
+curl -s -X DELETE -H "X-Token: $LAB_TOKEN" http://localhost:8081/admin/contadores
+./mvnw gatling:test -Dobjetivo=http://localhost:8081
+curl -s -H "X-Token: $LAB_TOKEN" http://localhost:8081/admin/contadores; echo</code></pre>
+<p>Contra Nginx, <code>renders</code> tiene que quedarse cerca de 24, una por combinación, porque la corrida dura menos que los 60&#8239;s de frescura. Contra el origen, tiene que ser 3&#8239;020. Anota los percentiles de las dos corridas: en una sola máquina la diferencia de latencia depende de cuánto cuesta dibujar. Con <code>LATENCIA=200ms docker compose up -d --wait</code> se ve mucho mejor.</p>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Objetivo</th><th>renders</th><th>p50</th><th>p99</th></tr></thead>
+<tbody>
+<tr><td>Nginx, <code>:8080</code></td><td></td><td></td><td></td></tr>
+<tr><td>Origen, <code>:8081</code></td><td></td><td></td><td></td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="comprueba-fallas">Las cuatro fallas</h3>
+<p>Cada script levanta el modo roto, muestra el daño, levanta el correcto y repite. Al final deja todo como estaba. Córrelos desde la raíz del proyecto.</p>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 1: una respuesta privada en la caché</p>
+<p><b>Provócala.</b> <code>./scripts/falla1-privada.sh</code>: origen con las cabeceras mal y Nginx sin la regla de <code>/privado/</code>.</p><p><b>Qué tiene que pasar.</b> En la primera tanda, Beto recibe un JSON con <code>"usuario":"ana"</code> y <code>X-Cache-Status: HIT</code>. Con cualquiera de las dos defensas puesta, cada quien recibe lo suyo. <b>Por qué importa.</b> Una caché compartida que guarda una respuesta personal la reparte a todos. Si el atacante puede elegir qué URL se guarda, es <dfn data-term="cache-deception">cache deception</dfn>. El script restaura el modo correcto al terminar.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 140" role="img" aria-labelledby="a26f11t a26f11d">
+<title id="a26f11t">Lo que evita la fuga</title>
+<desc id="a26f11d">Sin defensas la respuesta de Ana queda guardada. Con las cabeceras del origen o la regla de Nginx no se guarda.</desc>
+<defs><marker id="a26f11a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="108" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="108" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">Las dos fallan</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">Dos capas</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">public, max-age=60 en la cuenta</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">sin regla para /privado/</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">Beto lee la copia de Ana</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">origen: private, no-store</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">Nginx: proxy_no_cache $es_privado</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">basta una para que no se guarde</text>
+</svg>
+</div>
+<figcaption><b>Figura A26.11.</b> Lo que evita la fuga.</figcaption>
+</figure>
+<pre data-lang="bash" data-file="scripts/falla1-privada.sh"><code>#!/usr/bin/env bash
+# Falla 1: una respuesta privada queda en la caché compartida.
+source "$(dirname "$0")/lib.sh"
+
+probar() {
+  echo "Ana:";  curl -s -b usuario=ana  "$CDN/privado/cuenta"; echo
+  echo "Beto:"; curl -s -b usuario=beto "$CDN/privado/cuenta"; echo
+  mirar -b usuario=beto "$CDN/privado/cuenta"
+}
+
+export CDN_MODO=privada BUG_PRIVADO=true
+levantar; probar
+
+echo "== Solo con la regla de Nginx (el origen sigue mal) =="
+export CDN_MODO=bueno
+levantar; probar
+
+echo "== Solo con las cabeceras del origen (Nginx sin la regla) =="
+export CDN_MODO=privada BUG_PRIVADO=false
+levantar; probar
+
+restaurar</code></pre>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 2: una clave que olvida la variante</p>
+<p><b>Provócala.</b> <code>./scripts/falla2-variante.sh</code>: la clave deja fuera los parámetros y pides <code>w=1200</code> y luego <code>w=320</code>.</p><p><b>Qué tiene que pasar.</b> La segunda petición dice <code>HIT</code> y trae <code>ETag: "f1-v1-w1200"</code> con el <code>Content-Length</code> grande. Con la clave completa, dice <code>MISS</code> y trae <code>w320</code>. <b>Por qué importa.</b> El teléfono baja la imagen de escritorio, o peor: alguien recibe el idioma, el formato o los datos de otra variante. Todo lo que cambia la respuesta tiene que estar en la clave o en <code>Vary</code>. El script restaura al terminar.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 140" role="img" aria-labelledby="a26f12t a26f12d">
+<title id="a26f12t">La clave con y sin parámetros</title>
+<desc id="a26f12d">Sin parámetros, los dos anchos comparten entrada. Con ellos, cada ancho tiene la suya.</desc>
+<defs><marker id="a26f12a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="108" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="108" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">$uri</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">$uri$is_args$args</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">/img/1?w=1200  →  httporigen/img/1</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">/img/1?w=320   →  httporigen/img/1</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">una sola entrada: gana la primera</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">…/img/1?w=1200</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">…/img/1?w=320</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">dos entradas</text>
+</svg>
+</div>
+<figcaption><b>Figura A26.12.</b> La clave con y sin parámetros.</figcaption>
+</figure>
+<pre data-lang="bash" data-file="scripts/falla2-variante.sh"><code>#!/usr/bin/env bash
+# Falla 2: la clave de caché no distingue una variante de otra.
+source "$(dirname "$0")/lib.sh"
+
+probar() {
+  for w in 1200 320; do
+    echo "pido w=$w"
+    mirar "$CDN/img/1?w=$w"
+  done
+}
+
+export CDN_MODO=sin-variante
+levantar; probar
+
+export CDN_MODO=bueno
+levantar; probar
+
+restaurar</code></pre>
+<p>El orden importa: <code>?w=320&amp;v=2</code> y <code>?v=2&amp;w=320</code> son dos claves distintas para Nginx. No es un error, pero baja los aciertos. El Worker del paso 7 ordena y filtra los parámetros antes de guardar.</p>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 3: el origen se cae</p>
+<p><b>Provócala.</b> <code>./scripts/falla3-origen-caido.sh</code>: pides una imagen, detienes el origen, esperas 8&#8239;s con una frescura de 5 y la vuelves a pedir.</p><p><b>Qué tiene que pasar.</b> En modo <code>sin-stale</code>, un 502 o un 504. En modo <code>bueno</code>, 200 con <code>STALE</code>. La foto 2, que nadie había pedido, falla en los dos: una caché no inventa lo que nunca vio. <b>Por qué importa.</b> Es la diferencia entre una caída del origen y una caída del sitio. El script vuelve a levantar el origen.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 140" role="img" aria-labelledby="a26f13t a26f13d">
+<title id="a26f13t">Origen caído con copia vencida</title>
+<desc id="a26f13d">Sin servir vencidas se responde error. Con use_stale se responde la copia vieja.</desc>
+<defs><marker id="a26f13a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="108" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="108" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">proxy_cache_use_stale off</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">error timeout http_5xx</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">la copia venció</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">el origen no contesta</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">el usuario ve un 502 o un 504</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">la copia venció</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">el origen no contesta</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">el usuario ve la foto (STALE)</text>
+</svg>
+</div>
+<figcaption><b>Figura A26.13.</b> Origen caído con copia vencida.</figcaption>
+</figure>
+<pre data-lang="bash" data-file="scripts/falla3-origen-caido.sh"><code>#!/usr/bin/env bash
+# Falla 3: el origen se cae cuando la copia ya venció.
+source "$(dirname "$0")/lib.sh"
+
+probar() {
+  echo "con el origen arriba:";  mirar "$CDN/img/1?w=640"
+  docker compose stop origen &gt;/dev/null
+  echo "esperando a que la copia venza..."; sleep 8
+  echo "origen caído, copia vencida:"; mirar "$CDN/img/1?w=640"
+  echo "origen caído, nunca pedida:";  mirar "$CDN/img/2?w=640"
+}
+
+export CDN_MODO=sin-stale FRESCURA=5s
+levantar; probar
+
+export CDN_MODO=bueno FRESCURA=5s
+levantar; probar
+
+restaurar</code></pre>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 4: la estampida</p>
+<p><b>Provócala.</b> <code>./scripts/falla4-estampida.sh</code>: 50 peticiones a la vez por una imagen sin copia, con un origen que tarda 2&#8239;s.</p><p><b>Qué tiene que pasar.</b> Las dos tandas responden 50 veces 200. Sin candado, <code>renders</code> sube hasta cerca de 50; con <code>proxy_cache_lock</code>, 1. Anota los tuyos: sin candado depende de cuántas peticiones alcanzan a salir antes de que termine la primera. <b>Por qué importa.</b> Justo cuando algo popular vence, todo el tráfico de esa clave cae junto sobre el origen (<a href="../modules/m04-cache.html#stampede">cache stampede</a>). El script restaura al terminar.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 140" role="img" aria-labelledby="a26f14t a26f14d">
+<title id="a26f14t">Cincuenta misses con y sin candado</title>
+<desc id="a26f14d">Sin candado, cada miss va al origen. Con candado, uno va y los demás esperan la copia.</desc>
+<defs><marker id="a26f14a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-warnbox" x="20" y="16" width="357" height="108" rx="8"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="393" y="16" width="357" height="108" rx="8"/>
+<text class="dg-group" x="32" y="40" text-anchor="start">proxy_cache_lock off</text>
+<text class="dg-group" x="405" y="40" text-anchor="start">proxy_cache_lock on</text>
+<text class="dg-small" x="32" y="66" text-anchor="start">50 peticiones, 0 copias</text>
+<text class="dg-small" x="32" y="86" text-anchor="start">50 van al origen</text>
+<text class="dg-small" x="32" y="106" text-anchor="start">50 renders de 2 s</text>
+<text class="dg-small" x="405" y="66" text-anchor="start">50 peticiones, 0 copias</text>
+<text class="dg-small" x="405" y="86" text-anchor="start">1 va al origen, 49 esperan</text>
+<text class="dg-small" x="405" y="106" text-anchor="start">1 render</text>
+</svg>
+</div>
+<figcaption><b>Figura A26.14.</b> Cincuenta misses con y sin candado.</figcaption>
+</figure>
+<pre data-lang="bash" data-file="scripts/falla4-estampida.sh"><code>#!/usr/bin/env bash
+# Falla 4: 50 peticiones a la vez por una imagen que no está en la caché.
+source "$(dirname "$0")/lib.sh"
+
+probar() {
+  reiniciar_contadores
+  seq 50 | xargs -P 50 -I{} curl -s -o /dev/null -w '%{http_code}\n' "$CDN/img/5?w=1200" \
+    | sort | uniq -c
+  echo "lo que llegó al origen:"; contadores
+}
+
+export CDN_MODO=sin-lock LATENCIA=2s
+levantar; probar
+
+export CDN_MODO=bueno LATENCIA=2s
+levantar; probar
+
+restaurar</code></pre>
+<p>El candado de Nginx es por servidor. Con dos Nginx delante del mismo origen, cada uno deja pasar la suya. La siguiente sección pone la misma defensa dentro del origen.</p>
+<h2 id="hilos">La versión con hilos</h2>
+<p>El origen no debería confiar en que siempre haya una CDN con candado delante: alguien pide <code>:8081</code> directo, hay varios Nginx, o el Worker de cada centro de datos hace su propio miss. La versión tradicional genera una imagen por cada petición. La nueva hace dos cosas: las peticiones iguales comparten un solo render (<dfn data-term="single-flight">single-flight</dfn>) y nunca hay más de <code>max-renders</code> dibujando a la vez.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 184" role="img" aria-labelledby="a26f15t a26f15d">
+<title id="a26f15t">Single-flight y límite de renders</title>
+<desc id="a26f15d">Cincuenta peticiones por la misma imagen consultan un mapa de renders en curso. Solo la primera pide un permiso al semáforo y genera; las demás esperan su futuro.</desc>
+<defs><marker id="a26f15a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" x="20" y="20" width="150" height="40" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="95" y="45" text-anchor="middle">petición 1</text>
+<rect class="dg-layer" x="20" y="76" width="150" height="40" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="95" y="101" text-anchor="middle">petición 2</text>
+<rect class="dg-layer" x="20" y="132" width="150" height="40" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="95" y="157" text-anchor="middle">petición 50</text>
+<rect class="dg-layer" x="250" y="62" width="200" height="68" rx="8" style="--c: var(--l-cache)"/><text class="dg-label" x="350" y="92" text-anchor="middle">enVuelo</text><text class="dg-tiny dg-mono" x="350" y="108" text-anchor="middle">clave → futuro</text>
+<rect class="dg-layer" x="510" y="62" width="110" height="68" rx="8" style="--c: var(--l-queue)"/><text class="dg-label" x="565" y="92" text-anchor="middle">Semaphore</text><text class="dg-tiny dg-mono" x="565" y="108" text-anchor="middle">4 permisos</text>
+<rect class="dg-layer" x="660" y="62" width="90" height="68" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="705" y="92" text-anchor="middle">render</text><text class="dg-tiny dg-mono" x="705" y="108" text-anchor="middle">uno</text>
+<path class="dg-edge" d="M170 40 H210 V80 H248" marker-end="url(#a26f15a)"/>
+<path class="dg-edge" d="M170 96 H248" marker-end="url(#a26f15a)"/>
+<path class="dg-edge" d="M170 152 H210 V112 H248" marker-end="url(#a26f15a)"/>
+<path class="dg-edge" d="M450 96 H508" marker-end="url(#a26f15a)"/>
+<path class="dg-edge" d="M620 96 H658" marker-end="url(#a26f15a)"/>
+<text class="dg-small" x="350" y="154" text-anchor="middle">el primero pone el futuro; los demás lo esperan</text>
+</svg>
+</div>
+<figcaption><b>Figura A26.15.</b> La clave del mapa es foto, versión y ancho: la misma identidad que el ETag.</figcaption>
+</figure>
+<p>Cambia <code>ImagenService</code> y añade dos clases. El controlador no se toca, porque la firma de <code>obtener</code> es la misma.</p>
+<pre data-lang="java" data-file="src/main/java/lab/cdn/ImagenService.java"><code>package lab.cdn;
+
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import org.springframework.stereotype.Service;
+
+/**
+ * Versión con hilos: las peticiones simultáneas por la misma imagen comparten un render
+ * (single-flight) y nunca se generan más de maxRenders a la vez.
+ */
+@Service
+public class ImagenService {
+
+    private final Renderizador renderizador;
+    private final Semaphore permisos;
+    private final Duration plazo;
+    private final ConcurrentHashMap&lt;String, CompletableFuture&lt;byte[]&gt;&gt; enVuelo = new ConcurrentHashMap&lt;&gt;();
+
+    public ImagenService(Renderizador renderizador, CdnProps props) {
+        this.renderizador = renderizador;
+        this.permisos = new Semaphore(props.maxRenders());
+        this.plazo = props.plazoRender();
+    }
+
+    public byte[] obtener(Foto foto, int ancho) {
+        String clave = foto.id() + ":" + foto.version() + ":" + ancho;
+        CompletableFuture&lt;byte[]&gt; propio = new CompletableFuture&lt;&gt;();
+        CompletableFuture&lt;byte[]&gt; enCurso = enVuelo.putIfAbsent(clave, propio);
+        if (enCurso != null) {
+            return esperar(enCurso);
+        }
+        try {
+            byte[] bytes = generar(foto, ancho);
+            propio.complete(bytes);
+            return bytes;
+        } catch (RuntimeException | Error e) {
+            propio.completeExceptionally(e);
+            throw e;
+        } finally {
+            // También si falló: un error no se queda pegado a la clave.
+            enVuelo.remove(clave, propio);
+        }
+    }
+
+    /** get con plazo no cancela el futuro: quien se cansa de esperar se va solo. */
+    private byte[] esperar(CompletableFuture&lt;byte[]&gt; enCurso) {
+        try {
+            return enCurso.get(plazo.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            throw new Sobrecarga("el render en curso no terminó a tiempo");
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException causa) {
+                throw causa;
+            }
+            throw new IllegalStateException(e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new Sobrecarga("espera interrumpida");
+        }
+    }
+
+    private byte[] generar(Foto foto, int ancho) {
+        try {
+            if (!permisos.tryAcquire(plazo.toMillis(), TimeUnit.MILLISECONDS)) {
+                throw new Sobrecarga("demasiados renders a la vez");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new Sobrecarga("espera interrumpida");
+        }
+        try {
+            return renderizador.render(foto, ancho);
+        } finally {
+            permisos.release();
+        }
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cdn/Sobrecarga.java"><code>package lab.cdn;
+
+/** No hay sitio ahora. Se traduce a 503 para que la CDN sirva la copia vencida. */
+public class Sobrecarga extends RuntimeException {
+
+    public Sobrecarga(String motivo) {
+        super(motivo);
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cdn/ManejadorSobrecarga.java"><code>package lab.cdn;
+
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+@RestControllerAdvice
+public class ManejadorSobrecarga {
+
+    @ExceptionHandler(Sobrecarga.class)
+    public ResponseEntity&lt;Void&gt; sobrecarga() {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header(HttpHeaders.RETRY_AFTER, "1")
+                .cacheControl(CacheControl.noStore())
+                .build();
+    }
+}</code></pre>
+<p>El 503 lleva <code>Retry-After</code> y <code>no-store</code>, y Nginx tiene <code>http_503</code> en <code>proxy_cache_use_stale</code>: si el origen está saturado y hay copia vencida, el usuario ve la copia.</p>
+<p>Un detalle que ahorra un error: <code>computeIfAbsent</code> con el render dentro parece más corto, pero ejecuta el cálculo mientras retiene el bloqueo de esa parte del mapa, y otras claves que caigan allí esperan. Aquí el mapa solo guarda el futuro, con <code>putIfAbsent</code>, y el trabajo ocurre fuera.</p>
+<h3 id="hilos-pruebas">Las fallas de concurrencia, con JUnit</h3>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Prueba</th><th>El error que atrapa</th></tr></thead>
+<tbody>
+<tr><td><code>cincuentaPeticionesIgualesGeneranUnaVez</code></td><td>La estampida. Con la versión tradicional genera 50.</td></tr>
+<tr><td><code>unRenderQueFallaNoQuedaEnElMapa</code></td><td>Un futuro fallido que no se retira, o un permiso que no se libera: la clave queda rota hasta reiniciar.</td></tr>
+<tr><td><code>quienSeCansaDeEsperarNoCancelaAlQueGenera</code></td><td>Usar <code>orTimeout</code> sobre el futuro compartido, que lo completa con error para todos.</td></tr>
+<tr><td><code>nuncaGeneraMasDeDosALaVez</code></td><td>Claves distintas sin límite: el single-flight no las junta.</td></tr>
+</tbody>
+</table>
+</div>
+<pre data-lang="java" data-file="src/test/java/lab/cdn/ImagenServiceConcurrenciaTest.java"><code>package lab.cdn;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+@Timeout(20)
+class ImagenServiceConcurrenciaTest {
+
+    private static final Foto FOTO = new Foto(1, 1);
+
+    private static ImagenService servicio(Renderizador r, int maxRenders, Duration plazo) {
+        var props = new CdnProps("x", Duration.ofSeconds(60), Duration.ZERO, false, maxRenders, plazo);
+        return new ImagenService(r, props);
+    }
+
+    private static void aguardar(CountDownLatch cierre) {
+        try {
+            cierre.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Arranca n hilos a la vez y vuelve cuando todos están esperando algo con plazo. */
+    private static List&lt;Thread&gt; alAsalto(int n, Runnable tarea) throws InterruptedException {
+        CountDownLatch salida = new CountDownLatch(1);
+        List&lt;Thread&gt; hilos = new ArrayList&lt;&gt;();
+        for (int i = 0; i &lt; n; i++) {
+            hilos.add(Thread.ofPlatform().start(() -&gt; {
+                try {
+                    salida.await();
+                } catch (InterruptedException e) {
+                    return;
+                }
+                tarea.run();
+            }));
+        }
+        salida.countDown();
+        while (!hilos.stream().allMatch(h -&gt; h.getState() == Thread.State.TIMED_WAITING)) {
+            Thread.sleep(5);
+        }
+        return hilos;
+    }
+
+    @Test
+    void cincuentaPeticionesIgualesGeneranUnaVez() throws Exception {
+        CountDownLatch cierre = new CountDownLatch(1);
+        AtomicInteger renders = new AtomicInteger();
+        AtomicInteger respuestas = new AtomicInteger();
+        ImagenService servicio = servicio((f, w) -&gt; {
+            renders.incrementAndGet();
+            aguardar(cierre);
+            return new byte[] {1};
+        }, 100, Duration.ofSeconds(15));
+
+        List&lt;Thread&gt; hilos = alAsalto(50, () -&gt; {
+            servicio.obtener(FOTO, 320);
+            respuestas.incrementAndGet();
+        });
+        cierre.countDown();
+        for (Thread h : hilos) {
+            h.join();
+        }
+
+        assertThat(renders).hasValue(1);
+        assertThat(respuestas).hasValue(50);
+    }
+
+    @Test
+    void unRenderQueFallaNoQuedaEnElMapa() {
+        AtomicInteger intentos = new AtomicInteger();
+        ImagenService servicio = servicio((f, w) -&gt; {
+            if (intentos.incrementAndGet() == 1) {
+                throw new IllegalStateException("disco lleno");
+            }
+            return new byte[] {1};
+        }, 1, Duration.ofSeconds(1));
+
+        assertThatThrownBy(() -&gt; servicio.obtener(FOTO, 320)).hasMessage("disco lleno");
+        // Con un permiso y una sola clave: si algo se quedó tomado, esto no responde.
+        assertThat(servicio.obtener(FOTO, 320)).containsExactly(1);
+    }
+
+    @Test
+    void quienSeCansaDeEsperarNoCancelaAlQueGenera() throws Exception {
+        CountDownLatch cierre = new CountDownLatch(1);
+        ImagenService servicio = servicio((f, w) -&gt; {
+            aguardar(cierre);
+            return new byte[] {7};
+        }, 4, Duration.ofMillis(200));
+        List&lt;byte[]&gt; delLider = new ArrayList&lt;&gt;();
+        Thread lider = alAsalto(1, () -&gt; delLider.add(servicio.obtener(FOTO, 320))).getFirst();
+
+        assertThatThrownBy(() -&gt; servicio.obtener(FOTO, 320)).isInstanceOf(Sobrecarga.class);
+        cierre.countDown();
+        lider.join();
+
+        assertThat(delLider).singleElement().satisfies(b -&gt; assertThat(b).containsExactly(7));
+    }
+
+    @Test
+    void nuncaGeneraMasDeDosALaVez() throws Exception {
+        CountDownLatch cierre = new CountDownLatch(1);
+        AtomicInteger activos = new AtomicInteger();
+        AtomicInteger maximo = new AtomicInteger();
+        AtomicInteger siguiente = new AtomicInteger();
+        ImagenService servicio = servicio((f, w) -&gt; {
+            maximo.accumulateAndGet(activos.incrementAndGet(), Math::max);
+            aguardar(cierre);
+            activos.decrementAndGet();
+            return new byte[] {1};
+        }, 2, Duration.ofSeconds(15));
+
+        // Seis fotos distintas: el single-flight no las junta, solo el semáforo las frena.
+        List&lt;Thread&gt; hilos = alAsalto(6,
+                () -&gt; servicio.obtener(new Foto(siguiente.incrementAndGet(), 1), 320));
+        cierre.countDown();
+        for (Thread h : hilos) {
+            h.join();
+        }
+
+        assertThat(maximo).hasValue(2);
+    }
+}</code></pre>
+<p>Ninguna espera "un rato" y confía: <code>alAsalto</code> avanza solo cuando todos los hilos están detenidos en una espera con plazo, y <code>@Timeout</code> corta la prueba si algo se interbloquea. Con los tres archivos nuevos, <code>./mvnw test</code> corre 13 pruebas. Para verlo en marcha:</p>
+<pre data-lang="bash"><code>./mvnw package &amp;&amp; docker compose build
+CDN_MODO=sin-lock LATENCIA=2s docker compose up -d --wait --force-recreate
+source .env
+curl -s -X DELETE -H "X-Token: $LAB_TOKEN" http://localhost:8081/admin/contadores
+seq 50 | xargs -P 50 -I{} curl -s -o /dev/null -w '%{http_code}\n' 'http://localhost:8080/img/5?w=1200' | sort | uniq -c
+curl -s -H "X-Token: $LAB_TOKEN" http://localhost:8081/admin/contadores; echo</code></pre>
+<p>Ahora, aun sin candado en Nginx, <code>renders</code> tiene que ser 1, y <code>peticiones</code> cerca de 50.</p>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th></th><th>Tradicional</th><th>Con hilos</th></tr></thead>
+<tbody>
+<tr><td>50 peticiones iguales</td><td>50 renders</td><td>1 render</td></tr>
+<tr><td>50 peticiones distintas</td><td>50 a la vez</td><td>4 a la vez, el resto espera</td></tr>
+<tr><td>Si no hay sitio en 5&#8239;s</td><td>Todas se frenan entre sí</td><td>503 con <code>Retry-After</code></td></tr>
+<tr><td>Entre varias instancias</td><td>Nada se comparte</td><td>Tampoco: cada una tiene su mapa</td></tr>
+<tr><td>Código</td><td>1 línea</td><td>Un mapa, un semáforo y sus errores</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="repositorio">Tu repositorio</h2>
+<div class="pj-repo" data-repo="a26">
+<p class="pj-repo-head">Sube el proyecto a un repositorio propio, por ejemplo <code>a26-cdn</code>, y pega aquí el enlace. Antes, comprueba que <code>git status</code> no muestre <code>.env</code> ni <code>worker/.dev.vars</code>.</p>
+<ul class="pj-checks">
+<li data-check="pruebas">Las pruebas pasan con <code>./mvnw test</code>.</li>
+<li data-check="estados">Viste <code>MISS</code>, <code>HIT</code> y un 304 con <code>curl</code>.</li>
+<li data-check="purga">Reemplazaste una foto y retiraste la copia vieja renovando y borrando.</li>
+<li data-check="worker">El Worker dio <code>MISS</code> y luego <code>HIT</code>, también cambiando un parámetro inventado.</li>
+<li data-check="privada">Viste a Beto recibir los datos de Ana, y lo evitaste con cada una de las dos defensas por separado.</li>
+<li data-check="variante">Viste una imagen de 1200 entregada a quien pidió 320.</li>
+<li data-check="caido">Con el origen detenido, comparaste el error con la copia <code>STALE</code>.</li>
+<li data-check="estampida">Comparaste los renders con y sin <code>proxy_cache_lock</code>, y con la versión con hilos.</li>
+</ul>
+</div>
+<h2 id="conectar">Cómo conectar</h2>
+<ul class="pj-connect">
+<li>
+<p class="pj-connect-title">Con A01, el Nginx que ya conoces</p>
+<p><a href="a01-nginx.html">A01</a> usa Nginx como proxy y balanceador. Las líneas de caché de aquí caben en ese <code>server</code>.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con A03, la caché del otro lado</p>
+<p><a href="a03-cache.html">A03</a> guarda datos entre la api y la base. Aquí se guardan respuestas HTTP entre el usuario y la api. La invalidación y la estampida son los mismos problemas en dos lugares.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con A11, imágenes privadas</p>
+<p><a href="a11-album.html">A11</a> sirve fotos privadas con URLs firmadas. Ponerles una CDN delante exige decidir qué parte de la firma entra en la clave; <a href="../modules/m09-objetos.html#cdn-protegida">M09</a> explica el problema.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con A14, para mirar</p>
+<p>Con los logs de Nginx y las métricas de <a href="a14-observabilidad.html">A14</a> puedes graficar el <dfn data-term="hit-ratio">hit ratio</dfn> y las peticiones que llegan al origen.</p>
+</li>
+</ul>
+
+    </article>
+
+    <nav class="pager content" data-project-pager aria-label="Proyecto anterior y siguiente"></nav>
+  </main>
+
+  <aside class="toc" data-toc-host aria-label="En esta página"></aside>
+</div>
+
+<script src="../assets/js/core/sd.js"></script>
+<script src="../assets/js/data/course.data.js"></script>
+<script src="../assets/js/data/glossary.data.js"></script>
+<script src="../assets/js/data/projects.data.js"></script>
+<script src="../assets/js/data/projects/a26.data.js"></script>
+<script src="../assets/js/core/progress.js"></script>
+<script src="../assets/js/core/nav.js"></script>
+<script src="../assets/js/core/glossary.js"></script>
+<script src="../assets/js/core/quiz.js"></script>
+<script src="../assets/js/core/exercise.js"></script>
+<script src="../assets/js/pages/project-state.js"></script>
+<script src="../assets/js/pages/project-guide.js"></script>
+</body>
+</html>

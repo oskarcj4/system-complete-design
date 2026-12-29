@@ -1,0 +1,2804 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A18. Kafka con reintentos y DLQ</title>
+<meta name="description" content="Los cobros mensuales de una suscripción sobre Kafka en modo KRaft, con Spring Boot y PostgreSQL: claves y particiones, grupos, lag y rebalanceo, productor idempotente, tabla de procesados, topics de reintento, DLQ y reinyección, reproceso y procesamiento en paralelo sin perder orden.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/css/tokens.css">
+<link rel="stylesheet" href="../assets/css/layout.css">
+<link rel="stylesheet" href="../assets/css/components.css">
+<link rel="stylesheet" href="../assets/css/projects.css">
+</head>
+<body data-root="../" data-project="a18" class="page-guide">
+<a class="skip-link" href="#contenido">Saltar al contenido</a>
+
+<header class="topbar">
+  <button class="menu-btn" type="button" aria-expanded="false" aria-controls="ruta" aria-label="Abrir la lista de proyectos"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.8"/></svg>Ruta</button>
+  <button class="side-toggle" type="button" aria-controls="ruta" aria-pressed="false" aria-label="Ocultar la barra lateral" title="Ocultar o mostrar la barra lateral"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="1.5" y="2.5" width="15" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.5 2.5v13" stroke="currentColor" stroke-width="1.5"/></svg></button>
+  <a class="brand" href="../index.html">
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path class="bm-line" d="M5 20 L13 12 L21 6" fill="none" stroke-width="2.5" stroke-linecap="round"/><circle class="bm-a" cx="5" cy="20" r="3.5"/><circle class="bm-b" cx="13" cy="12" r="3.2" stroke-width="2.4"/><circle class="bm-c" cx="21" cy="6" r="3.2" stroke-width="2.4"/></svg>
+    <span class="brand-label">Diseño de sistemas reales</span>
+  </a>
+  <nav class="topnav" aria-label="Principal">
+    <a href="../index.html">Curso</a>
+    <a href="../proyectos.html" aria-current="page">Proyectos</a>
+    <a href="../glosario.html">Glosario</a>
+    <span class="top-progress" data-top-progress></span>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="ruta" aria-label="Proyectos">
+    <nav data-project-route></nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <article class="content">
+
+      <header class="title-block">
+        <h1>Kafka con reintentos y DLQ</h1>
+        <p class="lead">Cobrar a cada cliente una sola vez cuando el log puede entregar dos. Vas a matar al worker entre el cobro y la confirmación, a envenenar una partición, a ver un reintento cobrar el precio viejo y a volver a leer el pasado. El cobro es simulado; las fallas son de verdad.</p>
+        <dl class="tb-grid">
+          <div><dt>Proyecto</dt><dd>A18</dd></div>
+          <div><dt>Plan</dt><dd>Bloque 5</dd></div>
+          <div><dt>Tiempo estimado</dt><dd>5 a 7 h</dd></div>
+          <div><dt>Módulos</dt><dd>M07</dd></div>
+          <div><dt>Estado</dt><dd data-project-status="a18">Sin empezar</dd></div>
+        </dl>
+      </header>
+<section class="objectives" data-toc="skip" aria-labelledby="obj">
+<h2 class="plain" id="obj">Al terminar podrás</h2>
+<ul>
+<li>Decidir la clave de un mensaje sabiendo qué orden te da y qué techo de paralelismo te pone.</li>
+<li>Leer el lag de un grupo, provocar un rebalanceo a mitad de un cobro y volver a leer un topic desde un offset anterior.</li>
+<li>Decir qué evita el productor idempotente y qué no, y cerrar lo que falta con una tabla de procesados en la transacción del efecto.</li>
+<li>Reintentar en topics aparte sin desordenar los hechos de un cliente, apartar a una DLQ lo que no se puede procesar y reinyectarlo.</li>
+<li>Procesar una partición con varios hilos sin perder el orden por clave ni confirmar un offset de más.</li>
+</ul>
+</section>
+<h2 id="excusa">La excusa</h2>
+<p>Un servicio de suscripción tiene 30 clientes y cobra una vez al mes. Alguien pide la tanda de cobros y el sistema tiene que cobrar a cada uno exactamente una vez, al precio que tenía cuando se pidió. Entre el pedido y el cobro hay un log: <dfn data-term="log-distribuido">Kafka</dfn>. El log guarda cada hecho en orden dentro de su partición, lo conserva aunque ya se haya leído y deja que varios grupos lo lean a su ritmo.</p>
+<p>Lo que no hace es cobrar una sola vez por ti. Un proceso puede morir entre el cobro y la confirmación, un mensaje puede publicarse dos veces, un banco puede no contestar y un mensaje puede llegar roto. Vas a provocar cada una de esas cosas. El cobro es simulado: es una fila en una tabla, sin ninguna pasarela de pagos. La diferencia importa y se ve en el paso 3.</p>
+<figure class="figure" data-arch>
+<div class="figure-frame">
+<svg viewBox="0 0 770 310" role="img" aria-labelledby="a18f1t a18f1d">
+<title id="a18f1t">Los cobros mensuales sobre un log</title>
+<desc id="a18f1d">curl pide una tanda de cobros a la api. La api numera cada evento en PostgreSQL y lo publica en el topic cobros, de 6 particiones, con el id del cliente como clave. El grupo cobranza, los workers, lee el topic, guarda la marca de procesado y el cobro en una transacción y confirma el offset. Lo que falla pasa a dos topics de reintento y, a la tercera, a cobros.dlq. El grupo reportes lee el mismo topic por separado.</desc>
+<defs><marker id="a18f1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<g data-part="curl"><rect class="dg-layer" x="20" y="20" width="110" height="56" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="75" y="44" text-anchor="middle">curl</text><text class="dg-tiny dg-mono" x="75" y="60" text-anchor="middle">tu terminal</text></g>
+<g data-part="api"><rect class="dg-layer" x="190" y="20" width="130" height="56" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="255" y="44" text-anchor="middle">api</text><text class="dg-tiny dg-mono" x="255" y="60" text-anchor="middle">publica</text></g>
+<g data-part="cobros"><rect class="dg-layer" x="400" y="14" width="170" height="68" rx="8" style="--c: var(--l-queue)"/><text class="dg-label" x="485" y="44" text-anchor="middle">topic cobros</text><text class="dg-tiny dg-mono" x="485" y="60" text-anchor="middle">6 particiones</text></g>
+<g data-part="reports"><rect class="dg-layer" x="630" y="20" width="120" height="56" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="690" y="44" text-anchor="middle">reports</text><text class="dg-tiny dg-mono" x="690" y="60" text-anchor="middle">grupo reportes</text></g>
+<g data-part="worker"><rect class="dg-layer" x="400" y="140" width="170" height="56" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="485" y="164" text-anchor="middle">worker</text><text class="dg-tiny dg-mono" x="485" y="180" text-anchor="middle">grupo cobranza</text></g>
+<g data-part="retry"><rect class="dg-layer" x="630" y="140" width="120" height="56" rx="8" style="--c: var(--l-queue)"/><text class="dg-label" x="690" y="164" text-anchor="middle">reintentos</text><text class="dg-tiny dg-mono" x="690" y="180" text-anchor="middle">.1 y .2</text></g>
+<g data-part="dlq"><rect class="dg-layer" x="630" y="236" width="120" height="56" rx="8" style="--c: var(--l-queue)"/><text class="dg-label" x="690" y="260" text-anchor="middle">cobros.dlq</text><text class="dg-tiny dg-mono" x="690" y="276" text-anchor="middle">1 partición</text></g>
+<g data-part="pgb"><rect class="dg-layer" x="190" y="236" width="130" height="56" rx="8" style="--c: var(--l-queue)"/><text class="dg-label" x="255" y="260" text-anchor="middle">PgBouncer</text><text class="dg-tiny dg-mono" x="255" y="276" text-anchor="middle">transaction</text></g>
+<g data-part="pg"><rect class="dg-layer" x="20" y="236" width="110" height="56" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="75" y="260" text-anchor="middle">PostgreSQL</text><text class="dg-tiny dg-mono" x="75" y="276" text-anchor="middle">18</text></g>
+<path class="dg-edge" d="M132 48 H186" marker-end="url(#a18f1a)"/><text class="dg-tiny" x="159" y="40" text-anchor="middle">HTTP</text>
+<path class="dg-edge" d="M322 48 H396" marker-end="url(#a18f1a)"/><text class="dg-tiny" x="359" y="40" text-anchor="middle">produce</text>
+<path class="dg-edge" d="M572 48 H626" marker-end="url(#a18f1a)"/><text class="dg-tiny" x="599" y="40" text-anchor="middle">lee</text>
+<path class="dg-edge" d="M485 84 V136" marker-end="url(#a18f1a)"/><text class="dg-tiny" x="495" y="114" text-anchor="start">poll y commit del offset</text>
+<path class="dg-edge" d="M572 156 H626" marker-end="url(#a18f1a)"/><text class="dg-tiny" x="599" y="148" text-anchor="middle">falló</text>
+<path class="dg-edge" stroke-dasharray="6 4" d="M628 182 H574" marker-end="url(#a18f1a)"/><text class="dg-tiny" x="600" y="198" text-anchor="middle">vuelve</text>
+<path class="dg-edge" d="M690 198 V232" marker-end="url(#a18f1a)"/><text class="dg-tiny" x="700" y="220" text-anchor="start">3 fallas</text>
+<path class="dg-edge" d="M410 198 V264 H324" marker-end="url(#a18f1a)"/><text class="dg-tiny" x="420" y="256" text-anchor="start">marca y cobro</text>
+<path class="dg-edge" d="M188 264 H134" marker-end="url(#a18f1a)"/>
+<path class="dg-edge" d="M255 78 V232" marker-end="url(#a18f1a)"/><text class="dg-tiny" x="247" y="160" text-anchor="end">números de versión</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.1.</b> La api publica en <code>cobros</code> con el id del cliente como clave. El grupo <code>cobranza</code> cobra y confirma su offset; el grupo <code>reportes</code> lee lo mismo por su cuenta. Lo que falla sale del topic principal hacia los de reintento y, si no hay caso, a la DLQ.</figcaption>
+</figure>
+<h2 id="endpoints">Los endpoints</h2>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Método y ruta</th><th>Qué hace</th><th>Respuesta</th></tr></thead>
+<tbody>
+<tr><td><span class="ep-method" data-m="POST">POST</span> <code>/api/cobros</code></td><td>Publica un cobro por cliente para un período.</td><td>202, 400</td></tr>
+<tr><td><span class="ep-method" data-m="PUT">PUT</span> <code>/api/clientes/{id}/precio</code></td><td>Publica un cambio de precio.</td><td>202, 400, 404</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span> <code>/api/clientes/{id}</code></td><td>Precio, versiones y cobros de un cliente.</td><td>200, 404</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span> <code>/api/informe</code></td><td>Cobros, duplicados, centavos y la tabla de reportes.</td><td>200</td></tr>
+<tr><td><span class="ep-method" data-m="POST">POST</span> <code>/api/clientes/{id}/fallas</code></td><td>Hace fallar los próximos N eventos de un cliente.</td><td>204, 400</td></tr>
+<tr><td><span class="ep-method" data-m="POST">POST</span> <code>/api/veneno</code></td><td>Publica un mensaje que no es JSON.</td><td>202</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span> <code>/api/dlq</code></td><td>Lo que está en la DLQ sin reinyectar.</td><td>200</td></tr>
+<tr><td><span class="ep-method" data-m="POST">POST</span> <code>/api/dlq/reinyectar</code></td><td>Lo devuelve al topic principal.</td><td>200</td></tr>
+</tbody>
+</table>
+</div>
+<div class="endpoint">
+<div class="ep-head"><span class="ep-method" data-m="POST">POST</span><code class="ep-path">/api/cobros</code></div>
+<p class="ep-desc">Numera y publica un evento <code>cobro.pedido</code> por cliente, y espera la confirmación de Kafka de cada uno. Pedir el mismo período otra vez publica los mismos eventos otra vez.</p>
+<div class="ep-body">
+<p class="ep-sec">Request</p>
+<pre data-lang="http"><code>POST /api/cobros HTTP/1.1
+Host: localhost:8080
+Content-Type: application/json
+
+{"periodo": "2027-01"}</code></pre>
+<p class="ep-sec">Respuesta 202</p>
+<pre data-lang="json"><code>{"publicados": 30}</code></pre>
+<p class="ep-sec">Lo que viaja por el topic, con clave <code>cus-01</code></p>
+<pre data-lang="json"><code>{"eventId": "cobro:cus-01:2027-01", "type": "cobro.pedido", "customerId": "cus-01",
+ "version": 1, "period": "2027-01", "priceCents": null}</code></pre>
+</div>
+</div>
+<h2 id="dependencias">Dependencias</h2>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Dependencia</th><th>Para qué</th></tr></thead>
+<tbody>
+<tr><td><code>spring-boot-starter-kafka</code></td><td>Spring for Apache Kafka 4.2.1 y el cliente 4.4.0: <code>KafkaTemplate</code>, <code>@KafkaListener</code>, confirmación manual y creación de topics.</td></tr>
+<tr><td><code>spring-boot-starter-webmvc</code></td><td>La api y el JSON (Jackson 3).</td></tr>
+<tr><td><code>spring-boot-starter-actuator</code></td><td><code>/actuator/health</code>, que usan los healthcheck del compose.</td></tr>
+<tr><td><code>spring-boot-starter-jdbc</code>, <code>spring-boot-starter-flyway</code>, <code>flyway-database-postgresql</code>, <code>postgresql</code></td><td><code>JdbcClient</code>, <code>TransactionTemplate</code> y la migración.</td></tr>
+<tr><td><code>spring-boot-starter-webmvc-test</code>, <code>spring-boot-starter-kafka-test</code>, <code>spring-boot-testcontainers</code>, <code>testcontainers-postgresql</code>, <code>testcontainers-kafka</code> (test)</td><td>Diez pruebas: cinco solo de hilos y cinco contra un Kafka 4.4.0 y un PostgreSQL 18 de verdad.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Versiones verificadas el 28 de diciembre de 2026 en Maven Central y Docker Hub <span class="badge badge--doc">Documentado</span>: Spring Boot 4.2.1, imagen <code>apache/kafka:4.4.0</code>, <code>postgres:18.7-alpine</code>, <code>edoburu/pgbouncer:v1.26.2-p0</code>, Java 25.</p>
+<details class="solution" data-toc="skip">
+<summary>Ver el pom.xml completo</summary>
+<div class="solution-body">
+<pre data-lang="xml" data-file="pom.xml"><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd"&gt;
+  &lt;modelVersion&gt;4.0.0&lt;/modelVersion&gt;
+
+  &lt;parent&gt;
+    &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+    &lt;artifactId&gt;spring-boot-starter-parent&lt;/artifactId&gt;
+    &lt;version&gt;4.2.1&lt;/version&gt;
+    &lt;relativePath/&gt;
+  &lt;/parent&gt;
+
+  &lt;groupId&gt;lab&lt;/groupId&gt;
+  &lt;artifactId&gt;cobros&lt;/artifactId&gt;
+  &lt;version&gt;0.1.0&lt;/version&gt;
+
+  &lt;properties&gt;
+    &lt;java.version&gt;25&lt;/java.version&gt;
+  &lt;/properties&gt;
+
+  &lt;dependencies&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-webmvc&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-actuator&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-kafka&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-jdbc&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-flyway&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.flywaydb&lt;/groupId&gt;
+      &lt;artifactId&gt;flyway-database-postgresql&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.postgresql&lt;/groupId&gt;
+      &lt;artifactId&gt;postgresql&lt;/artifactId&gt;
+      &lt;scope&gt;runtime&lt;/scope&gt;
+    &lt;/dependency&gt;
+
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-webmvc-test&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-kafka-test&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-testcontainers&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.testcontainers&lt;/groupId&gt;
+      &lt;artifactId&gt;testcontainers-postgresql&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.testcontainers&lt;/groupId&gt;
+      &lt;artifactId&gt;testcontainers-kafka&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+  &lt;/dependencies&gt;
+
+  &lt;build&gt;
+    &lt;plugins&gt;
+      &lt;plugin&gt;
+        &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+        &lt;artifactId&gt;spring-boot-maven-plugin&lt;/artifactId&gt;
+      &lt;/plugin&gt;
+    &lt;/plugins&gt;
+  &lt;/build&gt;
+&lt;/project&gt;</code></pre>
+</div>
+</details>
+<h2 id="infraestructura">La infraestructura</h2>
+<p>Todo corre en Docker Compose: necesitas Java 25, Maven y Docker. Crea el proyecto con Spring Initializr y reemplaza el pom por el de arriba. Los scripts son de bash: en Windows, córrelos en Git Bash. Los puertos publicados (8080, 9092, 5436 y 6435) escuchan solo en <code>127.0.0.1</code>.</p>
+<pre data-lang="bash"><code>a18-cobros/
+├── pom.xml, compose.yaml, Dockerfile, .gitignore, .gitattributes
+├── src/main/java/lab/cobros/   CobrosApplication, CobrosProps, Topics, Event, EventCodec, Publisher
+│   ├── api/                    BillingController, EventIssuer, DlqService, UnknownCustomerException
+│   ├── worker/                 RecordHandler, Processor, Router, SequentialListener, RetryListeners,
+│   │                           ParallelListener, KeyedExecutor, ErrorHandlingConfig, OutOfOrderException
+│   └── reports/                ReportsListener
+├── src/main/resources/         application.yaml, db/migration/V1__cobros.sql
+├── src/test/java/lab/cobros/   CobrosTest, KeyedExecutorTest, TestcontainersConfig
+└── scripts/                    lib.sh, grupo.sh, ver.sh, reprocesar.sh, retencion.sh</code></pre>
+<p>Kafka corre en modo <strong>KRaft</strong>: el mismo nodo es broker (guarda los mensajes) y controlador (guarda los metadatos con Raft), sin ZooKeeper, que Kafka 4 ya no admite <span class="badge badge--doc">Documentado</span>. Un solo broker no replica nada: en producción el topic lleva tres réplicas y <code>min.insync.replicas=2</code>, como cuenta <a href="../modules/m07-mensajeria.html#kafka">M07</a>.</p>
+<p>El broker no tiene volumen: <code>docker compose down</code> borra los topics y los offsets. Para empezar de cero usa siempre <code>docker compose down -v</code>, que borra también la base; si borras solo una de las dos, la base recuerda eventos que Kafka ya no tiene.</p>
+<pre data-lang="yaml" data-file="compose.yaml"><code># Un broker de Kafka en modo KRaft, PostgreSQL detrás de PgBouncer y una imagen con cuatro papeles:
+# migrate (crea tablas y topics, y sale), api, worker (cobra) y reports (otro grupo sobre el mismo log).
+# Los interruptores de los experimentos se cambian por variable de entorno: DEDUPE=false docker compose up -d worker
+name: a18-cobros
+
+x-app: &amp;app
+  build: .
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health"]
+    interval: 5s
+    retries: 30
+
+x-env: &amp;env
+  DB_URL: jdbc:postgresql://pgbouncer:5432/app
+  DB_USER: app
+  DB_PASSWORD: app
+  KAFKA_BOOTSTRAP: kafka:19092
+
+services:
+  kafka:
+    image: apache/kafka:4.4.0
+    hostname: kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_LISTENERS: PLAINTEXT://:19092,PLAINTEXT_HOST://:9092,CONTROLLER://:29093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:19092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+      # Un solo broker: los topics internos no pueden pedir tres copias.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # Solo para el experimento de retención: revisa cada 5 s en lugar de cada 5 min.
+      KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS: 5000
+    ports:
+      - "127.0.0.1:9092:9092"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 &gt;/dev/null 2&gt;&amp;1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+    ports:
+      - "127.0.0.1:5436:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 2s
+      retries: 30
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.2-p0
+    environment:
+      DATABASE_URL: postgres://app:app@postgres:5432/app
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      DEFAULT_POOL_SIZE: 10
+      MAX_CLIENT_CONN: 200
+    ports:
+      - "127.0.0.1:6435:5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "app", "-d", "app"]
+      interval: 2s
+      retries: 30
+
+  migrate:
+    build: .
+    environment:
+      &lt;&lt;: *env
+      DB_URL: jdbc:postgresql://postgres:5432/app
+      SPRING_PROFILES_ACTIVE: migrate
+      SPRING_MAIN_WEB_APPLICATION_TYPE: none
+      FLYWAY_ENABLED: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    # Hace su trabajo y sale: el healthcheck solo cumple la regla de que todo servicio declara uno.
+    healthcheck:
+      test: ["CMD", "true"]
+
+  api:
+    &lt;&lt;: *app
+    environment:
+      &lt;&lt;: *env
+      SPRING_PROFILES_ACTIVE: api
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  # Sin puerto publicado, para poder escalarlo: docker compose up -d --scale worker=3
+  worker:
+    &lt;&lt;: *app
+    environment:
+      &lt;&lt;: *env
+      SPRING_PROFILES_ACTIVE: worker
+      DEDUPE: ${DEDUPE:-true}
+      ORDER_GUARD: ${ORDER_GUARD:-false}
+      POISON: ${POISON:-dlq}
+      PROCESS_MS: ${PROCESS_MS:-0}
+      CRASH_ON: ${CRASH_ON:-}
+      PARALLEL: ${PARALLEL:-false}
+      CONCURRENCY: ${CONCURRENCY:-8}
+      MAX_POLL_RECORDS: ${MAX_POLL_RECORDS:-10}
+      MAX_POLL_INTERVAL_MS: ${MAX_POLL_INTERVAL_MS:-300000}
+
+  reports:
+    &lt;&lt;: *app
+    environment:
+      &lt;&lt;: *env
+      SPRING_PROFILES_ACTIVE: reports
+
+volumes:
+  pgdata:</code></pre>
+<pre data-lang="dockerfile" data-file="Dockerfile"><code># Primera etapa: compila con Maven. La segunda solo lleva el JRE y el jar.
+FROM maven:3.9.16-eclipse-temurin-25 AS build
+WORKDIR /src
+COPY pom.xml .
+RUN mvn -q -B dependency:go-offline
+COPY src ./src
+RUN mvn -q -B package -DskipTests
+
+FROM eclipse-temurin:25-jre-alpine
+RUN adduser -D -u 10001 app
+USER app
+COPY --from=build /src/target/cobros-0.1.0.jar /app/cobros.jar
+ENTRYPOINT ["java", "-jar", "/app/cobros.jar"]</code></pre>
+<pre data-lang="bash" data-file=".gitignore"><code>target/
+*.class
+.idea/</code></pre>
+<pre data-lang="bash" data-file=".gitattributes"><code>*.sh text eol=lf</code></pre>
+<h2 id="paso-a-paso">Paso a paso</h2>
+<h3 id="paso-base">Paso 1. Los topics y las tablas</h3>
+<p>Cuatro topics y seis tablas. Un <strong>topic</strong> es un log con nombre; se parte en <strong>particiones</strong>, y cada una es una secuencia que solo crece, numerada por <dfn data-term="offset">offset</dfn>. La <dfn data-term="partition-key">clave</dfn> de un mensaje decide en qué partición cae. El orden existe dentro de una partición y en ningún otro lado.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 202" role="img" aria-labelledby="a18f2t a18f2d">
+<title id="a18f2t">La clave decide la partición</title>
+<desc id="a18f2d">Tres particiones del topic. Los eventos de cus-03 caen siempre en la partición 0, en el orden en que se publicaron; los de cus-07 en la 1. Entre particiones no hay orden.</desc>
+<defs><marker id="a18f2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-small" x="20" y="44" text-anchor="start">partición 0</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="160" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="36" text-anchor="middle">cus-03</text>
+<text class="dg-tiny dg-mono" x="220.0" y="52" text-anchor="middle">precio v1</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="288" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="36" text-anchor="middle">cus-03</text>
+<text class="dg-tiny dg-mono" x="348.0" y="52" text-anchor="middle">cobro v2</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="416" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="476.0" y="36" text-anchor="middle">cus-11</text>
+<text class="dg-tiny dg-mono" x="476.0" y="52" text-anchor="middle">cobro v1</text>
+<text class="dg-small" x="20" y="106" text-anchor="start">partición 1</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="160" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="98" text-anchor="middle">cus-07</text>
+<text class="dg-tiny dg-mono" x="220.0" y="114" text-anchor="middle">cobro v1</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="288" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="98" text-anchor="middle">cus-01</text>
+<text class="dg-tiny dg-mono" x="348.0" y="114" text-anchor="middle">cobro v1</text>
+<text class="dg-small" x="20" y="168" text-anchor="start">partición 2</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="160" y="140" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="160" text-anchor="middle">cus-02</text>
+<text class="dg-tiny dg-mono" x="220.0" y="176" text-anchor="middle">cobro v1</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="288" y="140" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="160" text-anchor="middle">cus-09</text>
+<text class="dg-tiny dg-mono" x="348.0" y="176" text-anchor="middle">precio v1</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="416" y="140" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="476.0" y="160" text-anchor="middle">cus-09</text>
+<text class="dg-tiny dg-mono" x="476.0" y="176" text-anchor="middle">cobro v2</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="544" y="140" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="604.0" y="160" text-anchor="middle">cus-05</text>
+<text class="dg-tiny dg-mono" x="604.0" y="176" text-anchor="middle">cobro v1</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.2.</b> La clave es el id del cliente, así que todos sus hechos hacen fila en la misma partición. El reparto de la figura es de ejemplo: el real lo decide el hash de la clave.</figcaption>
+</figure>
+<p>Las seis particiones son el techo de paralelismo: dentro de un grupo cada partición la lee un solo consumidor, así que el séptimo worker no hace nada. Se pueden agregar particiones después, pero entonces la misma clave puede pasar a otra partición y su orden se corta (<a href="../modules/m07-mensajeria.html#kafka">M07</a>).</p>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/Topics.java"><code>package lab.cobros;
+
+import org.apache.kafka.clients.admin.NewTopic;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.kafka.config.TopicBuilder;
+
+/** Los cuatro topics. KafkaAdmin crea al arrancar los que falten; no borra ni achica nada. */
+@Configuration
+public class Topics {
+
+    public static final String CHARGES = "cobros";
+    public static final String RETRY_FIRST = "cobros.reintento.1";
+    public static final String RETRY_SECOND = "cobros.reintento.2";
+    public static final String DLQ = "cobros.dlq";
+
+    @Bean
+    NewTopic charges(CobrosProps props) {
+        return TopicBuilder.name(CHARGES).partitions(props.partitions()).replicas(1).build();
+    }
+
+    @Bean
+    NewTopic retryFirst(CobrosProps props) {
+        return TopicBuilder.name(RETRY_FIRST).partitions(props.partitions()).replicas(1).build();
+    }
+
+    @Bean
+    NewTopic retrySecond(CobrosProps props) {
+        return TopicBuilder.name(RETRY_SECOND).partitions(props.partitions()).replicas(1).build();
+    }
+
+    @Bean
+    NewTopic dlq() {
+        return TopicBuilder.name(DLQ).partitions(1).replicas(1).build();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/CobrosApplication.java"><code>package lab.cobros;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
+
+@SpringBootApplication
+@ConfigurationPropertiesScan
+public class CobrosApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(CobrosApplication.class, args);
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/CobrosProps.java"><code>package lab.cobros;
+
+import java.time.Duration;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+/** Los interruptores de los experimentos; todos salen de application.yaml. */
+@ConfigurationProperties("cobros")
+public record CobrosProps(int partitions, boolean dedupe, boolean orderGuard, String poison, long processMs,
+                          String crashOn, boolean parallel, int concurrency,
+                          Duration retryFirst, Duration retrySecond) {
+}</code></pre>
+<pre data-lang="yaml" data-file="src/main/resources/application.yaml"><code>spring:
+  application:
+    name: cobros
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:6435/app}
+    username: ${DB_USER:app}
+    password: ${DB_PASSWORD:app}
+    hikari:
+      maximum-pool-size: 10
+      connection-timeout: 3000
+  flyway:
+    enabled: ${FLYWAY_ENABLED:false}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        delivery.timeout.ms: 20000
+        request.timeout.ms: 5000
+        linger.ms: 5
+    consumer:
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      max-poll-records: ${MAX_POLL_RECORDS:10}
+      properties:
+        max.poll.interval.ms: ${MAX_POLL_INTERVAL_MS:300000}
+        partition.assignment.strategy: org.apache.kafka.clients.consumer.CooperativeStickyAssignor
+    listener:
+      ack-mode: manual-immediate
+      poll-timeout: 500ms
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+cobros:
+  partitions: 6
+  dedupe: ${DEDUPE:true}
+  order-guard: ${ORDER_GUARD:false}
+  poison: ${POISON:dlq}
+  process-ms: ${PROCESS_MS:0}
+  crash-on: ${CRASH_ON:}
+  parallel: ${PARALLEL:false}
+  concurrency: ${CONCURRENCY:8}
+  retry-first: 5s
+  retry-second: 30s</code></pre>
+<p>En el lado del productor, <code>acks=all</code> espera a todas las réplicas al día y <code>enable.idempotence</code> evita duplicados por reintentos; en el del consumidor, <code>enable-auto-commit: false</code> y <code>ack-mode: manual-immediate</code> dejan la confirmación en tu código.</p>
+<h3 id="paso-tablas">Las tablas</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 214" role="img" aria-labelledby="a18f3t a18f3d">
+<title id="a18f3t">Las seis tablas</title>
+<desc id="a18f3d">customers guarda el precio y dos versiones; issued_events el número de cada hecho; charges los cobros; processed_events la marca de cada grupo, escrita en la misma transacción que el cobro o que el total del período; faults las fallas provocadas.</desc>
+<defs><marker id="a18f3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" x="20" y="20" width="150" height="56" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="95" y="44" text-anchor="middle">customers</text><text class="dg-tiny dg-mono" x="95" y="60" text-anchor="middle">precio y versiones</text>
+<rect class="dg-layer" x="310" y="20" width="150" height="56" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="385" y="44" text-anchor="middle">issued_events</text><text class="dg-tiny dg-mono" x="385" y="60" text-anchor="middle">número por hecho</text>
+<rect class="dg-layer" x="600" y="20" width="150" height="56" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="675" y="44" text-anchor="middle">faults</text><text class="dg-tiny dg-mono" x="675" y="60" text-anchor="middle">fallas a pedido</text>
+<rect class="dg-layer" x="20" y="140" width="150" height="56" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="95" y="164" text-anchor="middle">charges</text><text class="dg-tiny dg-mono" x="95" y="180" text-anchor="middle">el cobro</text>
+<rect class="dg-layer" x="310" y="140" width="150" height="56" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="385" y="164" text-anchor="middle">processed_events</text><text class="dg-tiny dg-mono" x="385" y="180" text-anchor="middle">grupo y evento</text>
+<rect class="dg-layer" x="600" y="140" width="150" height="56" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="675" y="164" text-anchor="middle">period_totals</text><text class="dg-tiny dg-mono" x="675" y="180" text-anchor="middle">proyección</text>
+<path class="dg-edge" d="M308 48 H174" marker-end="url(#a18f3a)"/><text class="dg-tiny" x="240" y="40" text-anchor="middle">cliente</text>
+<path class="dg-edge" d="M95 138 V80" marker-end="url(#a18f3a)"/><text class="dg-tiny" x="105" y="114" text-anchor="start">cliente</text>
+<path class="dg-edge" stroke-dasharray="6 4" d="M308 168 H174" marker-end="url(#a18f3a)"/><text class="dg-tiny" x="240" y="160" text-anchor="middle">misma transacción</text>
+<path class="dg-edge" stroke-dasharray="6 4" d="M462 168 H596" marker-end="url(#a18f3a)"/><text class="dg-tiny" x="530" y="160" text-anchor="middle">misma transacción</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.3.</b> Las flechas punteadas son lo que importa: la marca de procesado y su efecto se confirman juntos.</figcaption>
+</figure>
+<figure class="schema">
+<figcaption class="schema-head"><code class="schema-name">processed_events</code><span class="schema-chip">PostgreSQL</span></figcaption>
+<div class="table-wrap">
+<table class="t t--schema">
+<thead><tr><th>Campo</th><th>Tipo</th><th>Restricciones</th><th>Para qué</th></tr></thead>
+<tbody><tr><td><code>consumer</code><span class="key">PK</span></td><td><code>text</code></td><td>NOT NULL</td><td>El grupo: <code>cobranza</code> o <code>reportes</code>.</td></tr><tr><td><code>event_id</code><span class="key">PK</span></td><td><code>text</code></td><td>NOT NULL</td><td>El hecho, no el mensaje.</td></tr><tr><td><code>processed_at</code></td><td><code>timestamptz</code></td><td>DEFAULT now()</td><td>Para purgar lo más viejo que la retención del topic.</td></tr></tbody>
+</table>
+</div>
+</figure>
+<figure class="schema">
+<figcaption class="schema-head"><code class="schema-name">charges</code><span class="schema-chip">PostgreSQL</span></figcaption>
+<div class="table-wrap">
+<table class="t t--schema">
+<thead><tr><th>Campo</th><th>Tipo</th><th>Restricciones</th><th>Para qué</th></tr></thead>
+<tbody><tr><td><code>id</code><span class="key">PK</span></td><td><code>bigint</code></td><td>identidad</td><td>Orden de inserción.</td></tr><tr><td><code>customer_id</code><span class="key key--fk">FK</span></td><td><code>text</code></td><td>NOT NULL</td><td>A quién.</td></tr><tr><td><code>period</code></td><td><code>text</code></td><td>sin UNIQUE, a propósito</td><td>El mes cobrado.</td></tr><tr><td><code>amount_cents</code></td><td><code>integer</code></td><td>NOT NULL</td><td>El precio vigente al procesar.</td></tr><tr><td><code>event_id, version, worker</code></td><td><code>text, bigint, text</code></td><td>NOT NULL</td><td>De qué evento salió y quién lo hizo.</td></tr></tbody>
+</table>
+</div>
+</figure>
+<p>En un sistema real <code>charges</code> tendría <code>UNIQUE (customer_id, period)</code> como última defensa. Aquí no, para que cuando apagues el dedupe el duplicado se vea y se pueda contar.</p>
+<pre data-lang="sql" data-file="src/main/resources/db/migration/V1__cobros.sql"><code>-- Treinta clientes con el mismo plan. El precio vive acá: un cobro usa el precio vigente cuando se procesa.
+CREATE TABLE customers (
+    id              text    PRIMARY KEY,
+    price_cents     integer NOT NULL CHECK (price_cents &gt; 0),
+    issued_version  bigint  NOT NULL DEFAULT 0,   -- último número que repartió la api
+    applied_version bigint  NOT NULL DEFAULT 0    -- último número que aplicó el worker
+);
+
+INSERT INTO customers (id, price_cents)
+SELECT 'cus-' || lpad(n::text, 2, '0'), 990 FROM generate_series(1, 30) AS n;
+
+-- Qué evento ya tiene número: volver a pedir el mismo cobro repite el mismo evento.
+CREATE TABLE issued_events (
+    event_id    text   PRIMARY KEY,
+    customer_id text   NOT NULL REFERENCES customers,
+    version     bigint NOT NULL,
+    UNIQUE (customer_id, version)
+);
+
+-- La memoria del consumidor idempotente: una fila por grupo y evento.
+CREATE TABLE processed_events (
+    consumer     text        NOT NULL,
+    event_id     text        NOT NULL,
+    processed_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (consumer, event_id)
+);
+
+-- El cobro simulado. Sin UNIQUE (customer_id, period) a propósito: si el dedupe falla, se ve.
+CREATE TABLE charges (
+    id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    customer_id  text        NOT NULL REFERENCES customers,
+    period       text        NOT NULL,
+    amount_cents integer     NOT NULL,
+    event_id     text        NOT NULL,
+    version      bigint      NOT NULL,
+    worker       text        NOT NULL,
+    created_at   timestamptz NOT NULL DEFAULT now()
+);
+
+-- Fallas provocadas: "los próximos N eventos de este tipo de este cliente fallan" (-1: siempre).
+CREATE TABLE faults (
+    customer_id text    NOT NULL,
+    event_type  text    NOT NULL,
+    remaining   integer NOT NULL,
+    PRIMARY KEY (customer_id, event_type)
+);
+
+-- La proyección del grupo reports: se puede borrar y reconstruir desde el log.
+CREATE TABLE period_totals (
+    period text    PRIMARY KEY,
+    events integer NOT NULL
+);</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Tablas y topics los crea un proceso <code>migrate</code> que sale, y el broker tiene apagada la creación automática.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Que Kafka cree el topic al primer envío, con las particiones por defecto, que es una sola.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un error de tipeo en el nombre de un topic ya no crea un topic vacío: ahora el envío falla por plazo.</dd></div>
+</dl>
+<h3 id="paso-publicar">Paso 2. Publicar un hecho</h3>
+<p>Un evento tiene dos identidades. El <strong>offset</strong> identifica el mensaje en el log. El <code>eventId</code> identifica el hecho: "el cobro de enero de cus-01". Si alguien pide el mismo cobro otra vez, hay un mensaje nuevo, con otro offset, y el mismo <code>eventId</code>. Además, cada evento lleva un número que cuenta los hechos de ese cliente, y que se usa en el paso 5.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 376" role="img" aria-labelledby="a18f4t a18f4d">
+<title id="a18f4t">Publicar un cobro</title>
+<desc id="a18f4d">curl pide la tanda; la api numera el evento en PostgreSQL y lo publica con la clave del cliente. El broker confirma. Si el ack se pierde, el productor reintenta con el mismo número de secuencia y el broker no lo escribe dos veces.</desc>
+<defs><marker id="a18f4-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a18f4-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a18f4-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a18f4-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">curl</text>
+<path class="dg-frame" d="M70.0 40 V366"/>
+<rect class="dg-box" x="218.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="280.0" y="29" text-anchor="middle" style="font-size:13.5px">api</text>
+<path class="dg-frame" d="M280.0 40 V366"/>
+<rect class="dg-box" x="428.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="490.0" y="29" text-anchor="middle" style="font-size:13.5px">PostgreSQL</text>
+<path class="dg-frame" d="M490.0 40 V366"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">Kafka</text>
+<path class="dg-frame" d="M700.0 40 V366"/>
+<path class="dg-edge" d="M73.0 72 L275.0 72" marker-end="url(#a18f4-a)"/>
+<rect x="116.2" y="55" width="117.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="66" text-anchor="middle">POST /api/cobros</text>
+<path class="dg-edge" d="M283.0 106 L485.0 106" marker-end="url(#a18f4-a)"/>
+<rect x="306.4" y="89" width="157.2" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="100" text-anchor="middle">número de cobro:cus-01</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M487.0 140 L285.0 140" marker-end="url(#a18f4-r)"/>
+<rect x="349.3" y="123" width="71.4" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="134" text-anchor="middle">versión 1</text>
+<path class="dg-edge" d="M283.0 174 L695.0 174" marker-end="url(#a18f4-a)"/>
+<rect x="424.6" y="157" width="130.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="490.0" y="168" text-anchor="middle">send (secuencia 0)</text>
+<path class="dg-edge" style="stroke:var(--fail)" d="M697.0 208 L285.0 208" marker-end="url(#a18f4-f)"/>
+<rect x="447.7" y="191" width="84.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="490.0" y="202" text-anchor="middle">ack perdido</text>
+<path class="dg-edge" d="M283.0 242 L695.0 242" marker-end="url(#a18f4-a)"/>
+<rect x="408.1" y="225" width="163.79999999999998" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="490.0" y="236" text-anchor="middle">reintento (secuencia 0)</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M697.0 276 L285.0 276" marker-end="url(#a18f4-r)"/>
+<rect x="437.8" y="259" width="104.39999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="490.0" y="270" text-anchor="middle">ack: ya estaba</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M277.0 310 L75.0 310" marker-end="url(#a18f4-r)"/>
+<rect x="122.80000000000001" y="293" width="104.39999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="304" text-anchor="middle">202 publicados</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.4.</b> El reintento de la flecha roja lo hace el cliente de Kafka solo. Es el único duplicado que el productor idempotente sabe quitar.</figcaption>
+</figure>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>El productor idempotente</th><th>Qué pasa</th></tr></thead>
+<tbody>
+<tr><td>Se pierde un ack y el cliente reintenta</td><td>Un solo mensaje en el log. Lo resuelve.</td></tr>
+<tr><td>Reintentos con varios envíos en vuelo</td><td>Conservan el orden dentro de la partición, con hasta 5 en vuelo.</td></tr>
+<tr><td>Tu código llama a <code>send</code> otra vez</td><td>Dos mensajes. No lo resuelve.</td></tr>
+<tr><td>El proceso se reinicia y vuelve a publicar</td><td>Dos mensajes: es otra sesión del productor.</td></tr>
+<tr><td>El consumidor procesa dos veces</td><td>No tiene nada que ver: es del lado que escribe.</td></tr>
+</tbody>
+</table>
+</div>
+<p><span class="badge badge--doc">Documentado</span> El broker reconoce el reintento por el identificador del productor y un número de secuencia por partición. Las transacciones de Kafka amplían esto a escribir en varios topics y confirmar offsets a la vez, pero no alcanzan a una base de datos (<a href="../modules/m07-mensajeria.html#semanticas">M07</a>).</p>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/Event.java"><code>package lab.cobros;
+
+/**
+ * Lo que viaja por el log. eventId identifica el hecho (no el mensaje): el mismo cobro publicado dos veces
+ * lleva el mismo. version cuenta los eventos de un cliente, para notar si uno se adelantó a otro.
+ */
+public record Event(String eventId, String type, String customerId, long version, String period, Integer priceCents) {
+
+    public static final String CHARGE_DUE = "cobro.pedido";
+    public static final String PRICE_CHANGED = "precio.cambiado";
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/EventCodec.java"><code>package lab.cobros;
+
+import org.springframework.stereotype.Component;
+
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
+
+@Component
+public class EventCodec {
+
+    private final JsonMapper json;
+
+    public EventCodec(JsonMapper json) {
+        this.json = json;
+    }
+
+    public String write(Event event) {
+        return json.writeValueAsString(event);
+    }
+
+    /** Un mensaje que no se puede leer no se arregla reintentando. */
+    public Event read(String value) {
+        try {
+            Event event = json.readValue(value, Event.class);
+            if (event.eventId() == null || event.type() == null || event.customerId() == null) {
+                throw new InvalidEventException("faltan eventId, type o customerId");
+            }
+            return event;
+        } catch (JacksonException e) {
+            throw new InvalidEventException("no es un evento en JSON");
+        }
+    }
+
+    public static final class InvalidEventException extends RuntimeException {
+        InvalidEventException(String message) {
+            super(message);
+        }
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/Publisher.java"><code>package lab.cobros;
+
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.stereotype.Component;
+
+/** Publica y espera la confirmación: nadie sigue como si el mensaje estuviera escrito sin saberlo. */
+@Component
+public class Publisher {
+
+    private final KafkaTemplate&lt;String, String&gt; kafka;
+
+    public Publisher(KafkaTemplate&lt;String, String&gt; kafka) {
+        this.kafka = kafka;
+    }
+
+    public void send(ProducerRecord&lt;String, String&gt; record) {
+        try {
+            kafka.send(record).get(25, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrumpido al publicar", e);
+        } catch (ExecutionException | TimeoutException e) {
+            throw new IllegalStateException("Kafka no confirmó el mensaje en " + record.topic(), e);
+        }
+    }
+
+    public void send(String topic, String key, String value) {
+        send(new ProducerRecord&lt;&gt;(topic, key, value));
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/api/EventIssuer.java"><code>package lab.cobros.api;
+
+import java.util.UUID;
+
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import lab.cobros.Event;
+
+/** Da a cada hecho su número dentro del cliente. Pedir dos veces el mismo cobro devuelve el mismo evento. */
+@Component
+@Profile("api")
+public class EventIssuer {
+
+    private final JdbcClient jdbc;
+    private final TransactionTemplate tx;
+
+    public EventIssuer(JdbcClient jdbc, TransactionTemplate tx) {
+        this.jdbc = jdbc;
+        this.tx = tx;
+    }
+
+    public Event chargeDue(String customerId, String period) {
+        String eventId = "cobro:" + customerId + ":" + period;
+        return new Event(eventId, Event.CHARGE_DUE, customerId, number(customerId, eventId), period, null);
+    }
+
+    public Event priceChanged(String customerId, int priceCents) {
+        String eventId = "precio:" + customerId + ":" + UUID.randomUUID();
+        return new Event(eventId, Event.PRICE_CHANGED, customerId, number(customerId, eventId), null, priceCents);
+    }
+
+    private long number(String customerId, String eventId) {
+        return tx.execute(status -&gt; {
+            long last = jdbc.sql("SELECT issued_version FROM customers WHERE id = :id FOR UPDATE")
+                    .param("id", customerId).query(Long.class).optional()
+                    .orElseThrow(() -&gt; new UnknownCustomerException(customerId));
+            var known = jdbc.sql("SELECT version FROM issued_events WHERE event_id = :event")
+                    .param("event", eventId).query(Long.class).optional();
+            if (known.isPresent()) {
+                return known.get();
+            }
+            long next = last + 1;
+            jdbc.sql("INSERT INTO issued_events (event_id, customer_id, version) VALUES (:event, :id, :v)")
+                    .param("event", eventId).param("id", customerId).param("v", next).update();
+            jdbc.sql("UPDATE customers SET issued_version = :v WHERE id = :id")
+                    .param("v", next).param("id", customerId).update();
+            return next;
+        });
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/api/UnknownCustomerException.java"><code>package lab.cobros.api;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.ResponseStatus;
+
+@ResponseStatus(HttpStatus.NOT_FOUND)
+public class UnknownCustomerException extends RuntimeException {
+
+    UnknownCustomerException(String id) {
+        super("no existe el cliente " + id);
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/api/BillingController.java"><code>package lab.cobros.api;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+import lab.cobros.Event;
+import lab.cobros.EventCodec;
+import lab.cobros.Publisher;
+import lab.cobros.Topics;
+
+@RestController
+@Profile("api")
+public class BillingController {
+
+    record Run(String periodo) {
+    }
+
+    record Price(int precio) {
+    }
+
+    record Fault(String tipo, int veces) {
+    }
+
+    record Poison(String cliente) {
+    }
+
+    private final JdbcClient jdbc;
+    private final EventIssuer issuer;
+    private final EventCodec codec;
+    private final Publisher publisher;
+    private final DlqService dlq;
+
+    public BillingController(JdbcClient jdbc, EventIssuer issuer, EventCodec codec, Publisher publisher,
+                             DlqService dlq) {
+        this.jdbc = jdbc;
+        this.issuer = issuer;
+        this.codec = codec;
+        this.publisher = publisher;
+        this.dlq = dlq;
+    }
+
+    /** Un cobro por cliente. Repetirlo publica los mismos eventos otra vez: para Kafka son mensajes nuevos. */
+    @PostMapping("/api/cobros")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    Map&lt;String, Object&gt; run(@RequestBody Run run) {
+        if (run.periodo() == null || !run.periodo().matches("\\d{4}-(0[1-9]|1[0-2])")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "periodo: AAAA-MM");
+        }
+        List&lt;String&gt; customers = jdbc.sql("SELECT id FROM customers ORDER BY id").query(String.class).list();
+        for (String customer : customers) {
+            publish(issuer.chargeDue(customer, run.periodo()));
+        }
+        return Map.of("publicados", customers.size());
+    }
+
+    @PutMapping("/api/clientes/{id}/precio")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    Event price(@PathVariable String id, @RequestBody Price price) {
+        if (price.precio() &lt;= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "precio: centavos, mayor que cero");
+        }
+        Event event = issuer.priceChanged(id, price.precio());
+        publish(event);
+        return event;
+    }
+
+    @PostMapping("/api/clientes/{id}/fallas")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void fault(@PathVariable String id, @RequestBody Fault fault) {
+        if (!Event.CHARGE_DUE.equals(fault.tipo()) &amp;&amp; !Event.PRICE_CHANGED.equals(fault.tipo())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "tipo desconocido");
+        }
+        jdbc.sql("""
+                INSERT INTO faults (customer_id, event_type, remaining) VALUES (:id, :type, :times)
+                ON CONFLICT (customer_id, event_type) DO UPDATE SET remaining = :times""")
+                .param("id", id).param("type", fault.tipo()).param("times", fault.veces()).update();
+    }
+
+    @PostMapping("/api/veneno")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    void poison(@RequestBody Poison poison) {
+        publisher.send(Topics.CHARGES, poison.cliente(), "{esto no es json");
+    }
+
+    @GetMapping("/api/clientes/{id}")
+    Map&lt;String, Object&gt; customer(@PathVariable String id) {
+        Map&lt;String, Object&gt; body = new LinkedHashMap&lt;&gt;(jdbc.sql("""
+                SELECT id, price_cents, issued_version, applied_version FROM customers WHERE id = :id""")
+                .param("id", id).query().listOfRows().stream().findFirst()
+                .orElseThrow(() -&gt; new UnknownCustomerException(id)));
+        body.put("cobros", jdbc.sql("""
+                SELECT period, amount_cents, version, worker FROM charges
+                WHERE customer_id = :id ORDER BY id""").param("id", id).query().listOfRows());
+        return body;
+    }
+
+    @GetMapping("/api/informe")
+    Map&lt;String, Object&gt; report() {
+        Map&lt;String, Object&gt; body = new LinkedHashMap&lt;&gt;(jdbc.sql("""
+                SELECT count(*) AS cobros,
+                       count(DISTINCT (customer_id, period)) AS distintos,
+                       count(*) - count(DISTINCT (customer_id, period)) AS duplicados,
+                       coalesce(sum(amount_cents), 0) AS centavos
+                FROM charges""").query().singleRow());
+        body.put("reportes", jdbc.sql("SELECT period, events FROM period_totals ORDER BY period")
+                .query().listOfRows());
+        return body;
+    }
+
+    @GetMapping("/api/dlq")
+    List&lt;Map&lt;String, Object&gt;&gt; deadLetters() {
+        return dlq.pending();
+    }
+
+    @PostMapping("/api/dlq/reinyectar")
+    Map&lt;String, Object&gt; replay() {
+        return Map.of("reinyectados", dlq.replay());
+    }
+
+    private void publish(Event event) {
+        publisher.send(Topics.CHARGES, event.customerId(), codec.write(event));
+    }
+}</code></pre>
+<p>La api escribe en la base y después publica. Si muere entre las dos cosas, el número quedó repartido y el mensaje no salió: pedir la tanda otra vez publica el mismo evento, con el mismo número. Sirve porque hay alguien que puede repetir el pedido. Cuando no lo hay, se usa una <dfn data-term="outbox">outbox</dfn>, la de la guía A09.</p>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Publicar y esperar la confirmación de cada mensaje antes de responder 202.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Llamar a <code>send</code> y olvidarse, que responde antes y no se entera de los que fallan.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Con Kafka caído, la request tarda hasta 20&#8239;s (<code>delivery.timeout.ms</code>) y responde 500.</dd></div>
+</dl>
+<h3 id="paso-consumir">Paso 3. Cobrar y recién después confirmar</h3>
+<p>Los workers forman un <dfn data-term="consumer-group">grupo de consumo</dfn> llamado <code>cobranza</code>. El grupo guarda, por partición, hasta dónde llegó. Cada worker recibe un lote con <code>poll()</code>, procesa y confirma el offset. Entre el cobro y la confirmación hay una ventana: si el proceso muere ahí, el mensaje vuelve a llegar. Eso es <dfn data-term="at-least-once">al menos una vez</dfn>, y es lo que se elige.</p>
+<p>Lo que hace que la repetición no se note es la tabla de procesados. La marca y el cobro van en la misma transacción de PostgreSQL: o existen los dos o ninguno. Eso es idempotencia del consumidor, y junto con la entrega repetida da <dfn data-term="exactly-once-efectivo">exactamente una vez efectivo</dfn>.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 342" role="img" aria-labelledby="a18f5t a18f5d">
+<title id="a18f5t">La marca y el cobro en una transacción</title>
+<desc id="a18f5d">El worker recibe el evento, inserta la marca y el cobro en una transacción y muere antes de confirmar el offset. El mensaje vuelve, la marca ya existe y no se cobra de nuevo.</desc>
+<defs><marker id="a18f5-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a18f5-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a18f5-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a18f5-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">Kafka</text>
+<path class="dg-frame" d="M70.0 40 V332"/>
+<rect class="dg-box" x="323.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="385.0" y="29" text-anchor="middle" style="font-size:13.5px">worker</text>
+<path class="dg-frame" d="M385.0 40 V332"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">PostgreSQL</text>
+<path class="dg-frame" d="M700.0 40 V332"/>
+<path class="dg-edge" d="M73.0 72 L380.0 72" marker-end="url(#a18f5-a)"/>
+<rect x="195.1" y="55" width="64.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="66" text-anchor="middle">offset 4</text>
+<path class="dg-edge" d="M388.0 106 L695.0 106" marker-end="url(#a18f5-a)"/>
+<rect x="467.2" y="89" width="150.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="100" text-anchor="middle">marca + cobro, COMMIT</text>
+<path d="M20 138 H750" stroke="var(--fail)" stroke-width="1.2" stroke-dasharray="6 5"/>
+<rect x="235.0" y="127" width="300" height="22" rx="3" fill="var(--paper-sunk)"/>
+<text class="dg-small" x="385.0" y="142" text-anchor="middle" style="fill:var(--fail)">el worker muere antes de confirmar</text>
+<path class="dg-edge" style="stroke:var(--l-queue);stroke-dasharray:6 4" d="M73.0 174 L380.0 174" marker-end="url(#a18f5-q)"/>
+<rect x="165.4" y="157" width="124.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="168" text-anchor="middle">offset 4 otra vez</text>
+<path class="dg-edge" d="M388.0 208 L695.0 208" marker-end="url(#a18f5-a)"/>
+<rect x="460.6" y="191" width="163.79999999999998" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="202" text-anchor="middle">INSERT marca: ya existe</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M697.0 242 L390.0 242" marker-end="url(#a18f5-r)"/>
+<rect x="513.4" y="225" width="58.199999999999996" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="236" text-anchor="middle">0 filas</text>
+<path class="dg-edge" d="M382.0 276 L75.0 276" marker-end="url(#a18f5-a)"/>
+<rect x="158.8" y="259" width="137.39999999999998" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="270" text-anchor="middle">commit del offset 5</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.5.</b> El offset que se confirma es el del siguiente mensaje a leer, por eso después del 4 se guarda 5.</figcaption>
+</figure>
+<p>Esto funciona porque el efecto está en la misma base que la marca. Si el cobro fuera una llamada a una pasarela, la base no podría deshacerla: ahí hace falta además una <code>Idempotency-Key</code> en la pasarela, que es el tema de la guía A15.</p>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/worker/Processor.java"><code>package lab.cobros.worker;
+
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import lab.cobros.CobrosProps;
+import lab.cobros.Event;
+
+/** El efecto de un evento y la marca de "procesado", en la misma transacción. */
+@Component
+@Profile("worker")
+public class Processor {
+
+    public enum Result { APPLIED, DUPLICATE }
+
+    private record Customer(int priceCents, long appliedVersion) {
+    }
+
+    private final JdbcClient jdbc;
+    private final TransactionTemplate tx;
+    private final CobrosProps props;
+    private final String worker = hostName();
+
+    public Processor(JdbcClient jdbc, TransactionTemplate tx, CobrosProps props) {
+        this.jdbc = jdbc;
+        this.tx = tx;
+        this.props = props;
+    }
+
+    public Result process(String consumer, Event event) {
+        failIfPlanned(event);
+        return tx.execute(status -&gt; {
+            if (props.dedupe() &amp;&amp; !claim(consumer, event.eventId())) {
+                return Result.DUPLICATE;
+            }
+            pause(props.processMs());
+            Customer customer = lock(event.customerId());
+            if (props.orderGuard() &amp;&amp; event.version() &gt; customer.appliedVersion() + 1) {
+                throw new OutOfOrderException(event, customer.appliedVersion());
+            }
+            apply(event, customer);
+            jdbc.sql("UPDATE customers SET applied_version = greatest(applied_version, :v) WHERE id = :id")
+                    .param("v", event.version()).param("id", event.customerId()).update();
+            return Result.APPLIED;
+        });
+    }
+
+    /** true si este grupo no había visto el evento. Otro proceso con el mismo evento espera acá. */
+    private boolean claim(String consumer, String eventId) {
+        return jdbc.sql("""
+                INSERT INTO processed_events (consumer, event_id) VALUES (:consumer, :event)
+                ON CONFLICT DO NOTHING""")
+                .param("consumer", consumer).param("event", eventId).update() == 1;
+    }
+
+    private Customer lock(String id) {
+        return jdbc.sql("SELECT price_cents, applied_version FROM customers WHERE id = :id FOR UPDATE")
+                .param("id", id)
+                .query((rs, n) -&gt; new Customer(rs.getInt(1), rs.getLong(2)))
+                .optional()
+                .orElseThrow(() -&gt; new IllegalArgumentException("cliente desconocido: " + id));
+    }
+
+    private void apply(Event event, Customer customer) {
+        switch (event.type()) {
+            case Event.PRICE_CHANGED -&gt; jdbc.sql("UPDATE customers SET price_cents = :price WHERE id = :id")
+                    .param("price", event.priceCents()).param("id", event.customerId()).update();
+            case Event.CHARGE_DUE -&gt; jdbc.sql("""
+                    INSERT INTO charges (customer_id, period, amount_cents, event_id, version, worker)
+                    VALUES (:customer, :period, :amount, :event, :version, :worker)""")
+                    .param("customer", event.customerId()).param("period", event.period())
+                    .param("amount", customer.priceCents()).param("event", event.eventId())
+                    .param("version", event.version()).param("worker", worker).update();
+            default -&gt; throw new IllegalArgumentException("tipo desconocido: " + event.type());
+        }
+    }
+
+    /** El banco de mentira. Descuenta fuera de la transacción del cobro: el rollback no lo devuelve. */
+    private void failIfPlanned(Event event) {
+        boolean planned = jdbc.sql("""
+                UPDATE faults SET remaining = CASE WHEN remaining &gt; 0 THEN remaining - 1 ELSE remaining END
+                WHERE customer_id = :customer AND event_type = :type AND remaining &lt;&gt; 0
+                RETURNING remaining""")
+                .param("customer", event.customerId()).param("type", event.type())
+                .query(Integer.class).optional().isPresent();
+        if (planned) {
+            throw new IllegalStateException("el banco no respondió para " + event.customerId());
+        }
+    }
+
+    private static void pause(long millis) {
+        if (millis &lt;= 0) {
+            return;
+        }
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrumpido", e);
+        }
+    }
+
+    private static String hostName() {
+        try {
+            return InetAddress.getLocalHost().getHostName();
+        } catch (UnknownHostException e) {
+            return "desconocido";
+        }
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/worker/OutOfOrderException.java"><code>package lab.cobros.worker;
+
+import lab.cobros.Event;
+
+/** Falta un evento anterior de este cliente: se reintenta más tarde. */
+public class OutOfOrderException extends RuntimeException {
+
+    OutOfOrderException(Event event, long applied) {
+        super("llegó la versión " + event.version() + " y la última aplicada es la " + applied);
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/worker/RecordHandler.java"><code>package lab.cobros.worker;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DataAccessException;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.TransactionException;
+
+import lab.cobros.CobrosProps;
+import lab.cobros.Event;
+import lab.cobros.EventCodec;
+
+/**
+ * Todo lo que se hace con un mensaje, menos confirmar su offset. Cuando vuelve sin excepción, el mensaje
+ * quedó resuelto: aplicado, descartado por repetido o copiado a otro topic.
+ */
+@Component
+@Profile("worker")
+public class RecordHandler {
+
+    static final String CONSUMER = "cobranza";
+
+    private static final Logger log = LoggerFactory.getLogger(RecordHandler.class);
+
+    private final EventCodec codec;
+    private final Processor processor;
+    private final Router router;
+    private final CobrosProps props;
+
+    public RecordHandler(EventCodec codec, Processor processor, Router router, CobrosProps props) {
+        this.codec = codec;
+        this.processor = processor;
+        this.router = router;
+        this.props = props;
+    }
+
+    public void handle(ConsumerRecord&lt;String, String&gt; record) {
+        Event event;
+        try {
+            event = codec.read(record.value());
+        } catch (EventCodec.InvalidEventException e) {
+            if ("block".equals(props.poison())) {
+                throw e;   // el experimento: la partición se queda en este mensaje
+            }
+            router.toDlq(record, e.getMessage());
+            return;
+        }
+        try {
+            Processor.Result result = processor.process(CONSUMER, event);
+            log.info("{} {} v{} en {}-{}@{}", result, event.eventId(), event.version(),
+                    record.topic(), record.partition(), record.offset());
+            if (result == Processor.Result.APPLIED &amp;&amp; event.eventId().equals(props.crashOn())) {
+                log.error("CRASH_ON: muero después del commit y antes de confirmar el offset");
+                Runtime.getRuntime().halt(137);
+            }
+        } catch (DataAccessException | TransactionException e) {
+            throw e;   // sin base no hay nada que hacer con el siguiente: se espera acá
+        } catch (RuntimeException e) {
+            router.retry(record, e.getMessage());
+        }
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/worker/SequentialListener.java"><code>package lab.cobros.worker;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
+import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.kafka.support.Acknowledgment;
+import org.springframework.stereotype.Component;
+
+import lab.cobros.Topics;
+
+/** Un mensaje por vez y el offset confirmado después de cada uno. */
+@Component
+@Profile("worker")
+@ConditionalOnProperty(name = "cobros.parallel", havingValue = "false", matchIfMissing = true)
+class SequentialListener {
+
+    private final RecordHandler handler;
+
+    SequentialListener(RecordHandler handler) {
+        this.handler = handler;
+    }
+
+    @KafkaListener(id = "cobranza", topics = Topics.CHARGES)
+    void on(ConsumerRecord&lt;String, String&gt; record, Acknowledgment ack) {
+        handler.handle(record);
+        ack.acknowledge();
+    }
+}</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Confirmar cada offset a mano, después del commit de la base.</dd></div>
+<div><dt>Lo que descartas</dt><dd>El auto commit del cliente, que confirma por tiempo aunque el cobro haya fallado.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un commit por mensaje es un viaje al broker por mensaje. Con mucho volumen se confirma por lote, y una caída repite más.</dd></div>
+</dl>
+<h3 id="paso-reintentos">Paso 4. Los topics de reintento</h3>
+<p>Cuando el banco no responde, esperar en el lugar detiene a todos los clientes de esa partición. La alternativa es copiar el mensaje a otro topic con una hora de vencimiento, confirmar el original y seguir. Dos escalones, 5 y 30 segundos, y después la <dfn data-term="dlq">DLQ</dfn>: tres intentos en total. Es el <dfn data-term="backoff">backoff</dfn> puesto en topics.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="a18f6t a18f6d">
+<title id="a18f6t">El recorrido de un mensaje que falla</title>
+<desc id="a18f6d">El mensaje pasa del topic cobros al primer reintento a los 5 segundos, al segundo a los 30 y a la DLQ al tercer fallo.</desc>
+<defs><marker id="a18f6a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">cobros</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">intento 1</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#a18f6a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">cobros.reintento.1</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">espera 5 s</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#a18f6a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">cobros.reintento.2</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">espera 30 s</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#a18f6a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">cobros.dlq</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">alguien lo mira</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.6.</b> Cada flecha es un mensaje nuevo en otro topic y una confirmación del anterior.</figcaption>
+</figure>
+<p>Kafka no tiene entrega diferida. El consumidor del topic de reintento mira la cabecera <code>no-antes-de</code> y, si falta tiempo, devuelve el mensaje con <code>nack</code> y pausa ese listener mientras sigue llamando a <code>poll()</code> para no perder su lugar en el grupo. Como todos los mensajes de un topic esperan lo mismo, el primero es siempre el que vence antes. Por eso hay un topic por plazo.</p>
+<p>No todo lo que falla se reintenta igual. Si lo que falla es la base, el siguiente mensaje también va a fallar: se espera en el lugar. Si falla el banco para un cliente, se aparta. Si el mensaje no se puede leer, va a la DLQ sin reintentos: es un <dfn data-term="poison">mensaje envenenado</dfn>.</p>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/worker/Router.java"><code>package lab.cobros.worker;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.header.Header;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Profile;
+import org.springframework.stereotype.Component;
+
+import lab.cobros.CobrosProps;
+import lab.cobros.Publisher;
+import lab.cobros.Topics;
+
+/** A dónde va lo que falló: primer reintento, segundo reintento o DLQ. */
+@Component
+@Profile("worker")
+public class Router {
+
+    static final String ATTEMPT = "intento";
+    static final String NOT_BEFORE = "no-antes-de";
+    static final String ERROR = "error";
+    static final String ORIGIN = "origen";
+
+    private static final Logger log = LoggerFactory.getLogger(Router.class);
+
+    private final Publisher publisher;
+    private final CobrosProps props;
+
+    public Router(Publisher publisher, CobrosProps props) {
+        this.publisher = publisher;
+        this.props = props;
+    }
+
+    public void retry(ConsumerRecord&lt;String, String&gt; record, String error) {
+        int attempt = (int) number(record, ATTEMPT, 1);
+        if (attempt == 1) {
+            later(record, Topics.RETRY_FIRST, attempt + 1, props.retryFirst(), error);
+        } else if (attempt == 2) {
+            later(record, Topics.RETRY_SECOND, attempt + 1, props.retrySecond(), error);
+        } else {
+            toDlq(record, error);
+        }
+    }
+
+    public void toDlq(ConsumerRecord&lt;String, String&gt; record, String error) {
+        ProducerRecord&lt;String, String&gt; dead = new ProducerRecord&lt;&gt;(Topics.DLQ, record.key(), record.value());
+        header(dead, ERROR, error);
+        header(dead, ATTEMPT, Long.toString(number(record, ATTEMPT, 1)));
+        header(dead, ORIGIN, record.topic() + "-" + record.partition() + "@" + record.offset());
+        publisher.send(dead);
+        log.warn("a la DLQ: clave={} {}", record.key(), error);
+    }
+
+    private void later(ConsumerRecord&lt;String, String&gt; record, String topic, int attempt, Duration delay,
+                       String error) {
+        ProducerRecord&lt;String, String&gt; next = new ProducerRecord&lt;&gt;(topic, record.key(), record.value());
+        header(next, ATTEMPT, Integer.toString(attempt));
+        header(next, NOT_BEFORE, Long.toString(System.currentTimeMillis() + delay.toMillis()));
+        header(next, ERROR, error);
+        publisher.send(next);
+        log.warn("reintento {} en {} s: clave={} {}", attempt, delay.toSeconds(), record.key(), error);
+    }
+
+    static long number(ConsumerRecord&lt;?, ?&gt; record, String name, long fallback) {
+        Header header = record.headers().lastHeader(name);
+        return header == null ? fallback : Long.parseLong(new String(header.value(), StandardCharsets.UTF_8));
+    }
+
+    private static void header(ProducerRecord&lt;?, ?&gt; record, String name, String value) {
+        record.headers().add(name, String.valueOf(value).getBytes(StandardCharsets.UTF_8));
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/worker/RetryListeners.java"><code>package lab.cobros.worker;
+
+import java.time.Duration;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.springframework.context.annotation.Profile;
+import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.kafka.support.Acknowledgment;
+import org.springframework.stereotype.Component;
+
+import lab.cobros.Topics;
+
+/** Un grupo por topic de reintento. Si el primer mensaje todavía no toca, se espera sin confirmarlo. */
+@Component
+@Profile("worker")
+class RetryListeners {
+
+    private final RecordHandler handler;
+
+    RetryListeners(RecordHandler handler) {
+        this.handler = handler;
+    }
+
+    @KafkaListener(id = "cobranza-reintento-1", topics = Topics.RETRY_FIRST)
+    void first(ConsumerRecord&lt;String, String&gt; record, Acknowledgment ack) {
+        whenDue(record, ack);
+    }
+
+    @KafkaListener(id = "cobranza-reintento-2", topics = Topics.RETRY_SECOND)
+    void second(ConsumerRecord&lt;String, String&gt; record, Acknowledgment ack) {
+        whenDue(record, ack);
+    }
+
+    private void whenDue(ConsumerRecord&lt;String, String&gt; record, Acknowledgment ack) {
+        long wait = Router.number(record, Router.NOT_BEFORE, 0) - System.currentTimeMillis();
+        if (wait &gt; 0) {
+            ack.nack(Duration.ofMillis(wait));   // pausa este listener y sigue llamando a poll()
+            return;
+        }
+        handler.handle(record);
+        ack.acknowledge();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/worker/ErrorHandlingConfig.java"><code>package lab.cobros.worker;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
+import org.springframework.kafka.listener.CommonErrorHandler;
+import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.util.backoff.FixedBackOff;
+
+@Configuration
+@Profile("worker")
+class ErrorHandlingConfig {
+
+    /**
+     * El handler por defecto de Spring Kafka reintenta 9 veces y después salta el mensaje, con solo un log.
+     * Este no salta nunca: lo que se puede apartar ya lo aparta RecordHandler.
+     */
+    @Bean
+    CommonErrorHandler errorHandler() {
+        return new DefaultErrorHandler(new FixedBackOff(1000L, FixedBackOff.UNLIMITED_ATTEMPTS));
+    }
+}</code></pre>
+<p><span class="badge badge--doc">Documentado</span> Sin ese bean, el <code>DefaultErrorHandler</code> de Spring Kafka hace hasta diez entregas seguidas y después sigue de largo dejando solo un log: un mensaje perdido sin que nada lo cuente. Spring Kafka también trae <code>@RetryableTopic</code>, que arma estos topics por ti; aquí están escritos a mano para que veas cada envío.</p>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Primero publicar la copia y esperar su confirmación; después confirmar el offset original.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Confirmar primero, que pierde el mensaje si el envío de la copia falla.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Si el proceso muere entre las dos cosas, el mensaje queda en los dos topics. La tabla de procesados lo absorbe.</dd></div>
+</dl>
+<h3 id="paso-orden">Paso 5. El reintento rompe el orden</h3>
+<p>El orden por clave vale dentro de una partición de un topic. Al copiar un mensaje a otro topic, el siguiente del mismo cliente se procesa antes. Si el que falló era un cambio de precio y el siguiente un cobro, el cobro sale con el precio viejo y nadie ve un error (<a href="../modules/m07-mensajeria.html#dlq">M07</a>).</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 376" role="img" aria-labelledby="a18f7t a18f7d">
+<title id="a18f7t">El cobro se adelanta</title>
+<desc id="a18f7d">El cambio de precio falla y pasa al reintento. El cobro que venía detrás se procesa antes y usa el precio viejo. Con la guardia de versiones, el cobro también se reintenta y sale con el precio nuevo.</desc>
+<defs><marker id="a18f7-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a18f7-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a18f7-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a18f7-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">cobros</text>
+<path class="dg-frame" d="M70.0 40 V366"/>
+<rect class="dg-box" x="323.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="385.0" y="29" text-anchor="middle" style="font-size:13.5px">worker</text>
+<path class="dg-frame" d="M385.0 40 V366"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">reintento.1</text>
+<path class="dg-frame" d="M700.0 40 V366"/>
+<path class="dg-edge" d="M73.0 72 L380.0 72" marker-end="url(#a18f7-a)"/>
+<rect x="191.8" y="55" width="71.4" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="66" text-anchor="middle">precio v1</text>
+<path class="dg-edge" style="stroke:var(--fail)" d="M388.0 106 L695.0 106" marker-end="url(#a18f7-f)"/>
+<rect x="487.0" y="89" width="111.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="100" text-anchor="middle">precio v1 falló</text>
+<path class="dg-edge" d="M73.0 140 L380.0 140" marker-end="url(#a18f7-a)"/>
+<rect x="195.1" y="123" width="64.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="134" text-anchor="middle">cobro v2</text>
+<rect x="395.0" y="160" width="174" height="24" rx="3" fill="var(--paper-3)" stroke="var(--rule-strong)"/>
+<text class="dg-tiny" x="405.0" y="176">sin guardia: cobra 990</text>
+<rect x="395.0" y="194" width="188" height="24" rx="3" fill="var(--paper-3)" stroke="var(--rule-strong)"/>
+<text class="dg-tiny" x="405.0" y="210">con guardia: falta la v1</text>
+<path class="dg-edge" style="stroke:var(--l-queue);stroke-dasharray:6 4" d="M388.0 242 L695.0 242" marker-end="url(#a18f7-q)"/>
+<rect x="487.0" y="225" width="111.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="236" text-anchor="middle">cobro v2 espera</text>
+<path class="dg-edge" d="M697.0 276 L390.0 276" marker-end="url(#a18f7-a)"/>
+<rect x="487.0" y="259" width="111.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="270" text-anchor="middle">precio v1 (5 s)</text>
+<path class="dg-edge" d="M697.0 310 L390.0 310" marker-end="url(#a18f7-a)"/>
+<rect x="490.3" y="293" width="104.39999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="542.5" y="304" text-anchor="middle">cobro v2: 1990</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.7.</b> Los dos quedan en el mismo topic de reintento, en el orden en que salieron.</figcaption>
+</figure>
+<p>La guardia es el interruptor <code>ORDER_GUARD</code>: la base recuerda la última versión aplicada de cada cliente, y un evento con un salto de versión se rechaza y se reintenta. El rechazo ocurre dentro de la transacción, así que la marca de procesado también se deshace. Viene apagada para que primero veas el error.</p>
+<p>Tiene un precio. Si el evento que falta termina en la DLQ, todos los siguientes de ese cliente van detrás de él. Es correcto, porque cobrar sin el cambio de precio sería peor, y por eso la DLQ se mira y se reinyecta en orden.</p>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Numerar los hechos de cada cliente y que el consumidor rechace los saltos.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Bloquear la partición hasta que el banco vuelva, que detiene a los demás clientes que comparten partición.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un número que se reparte y nunca se publica deja un hueco que frena al cliente. Por eso el paso 2 reutiliza el número al repetir el pedido.</dd></div>
+</dl>
+<h3 id="paso-dlq">Paso 6. La DLQ y la reinyección</h3>
+<p>Una DLQ en Kafka es un topic más. No se puede borrar un mensaje de un log, así que "sacarlo" es mover el offset del grupo que la vacía. Lo que está antes del offset ya se reinyectó; lo que está después, espera.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 140" role="img" aria-labelledby="a18f8t a18f8d">
+<title id="a18f8t">La DLQ es un log con un marcador</title>
+<desc id="a18f8d">Cuatro mensajes en cobros.dlq. Los dos primeros ya se reinyectaron; el offset confirmado por el grupo dlq-replay apunta al tercero. La api muestra solo los dos últimos.</desc>
+<defs><marker id="a18f8a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-small" x="20" y="44" text-anchor="start">cobros.dlq</text>
+<rect class="dg-box" x="160" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="36" text-anchor="middle">offset 0</text>
+<text class="dg-tiny dg-mono" x="220.0" y="52" text-anchor="middle">reinyectado</text>
+<rect class="dg-box" x="288" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="36" text-anchor="middle">offset 1</text>
+<text class="dg-tiny dg-mono" x="348.0" y="52" text-anchor="middle">reinyectado</text>
+<rect class="dg-warnbox" x="416" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="476.0" y="36" text-anchor="middle">offset 2</text>
+<text class="dg-tiny dg-mono" x="476.0" y="52" text-anchor="middle">pendiente</text>
+<rect class="dg-warnbox" x="544" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="604.0" y="36" text-anchor="middle">offset 3</text>
+<text class="dg-tiny dg-mono" x="604.0" y="52" text-anchor="middle">pendiente</text>
+<text class="dg-small" x="20" y="106" text-anchor="start">dlq-replay</text>
+<rect class="dg-box" x="160" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="106" text-anchor="middle"></text>
+<rect class="dg-box" x="288" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="106" text-anchor="middle"></text>
+<rect class="dg-box dg-box--em" x="416" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="476.0" y="106" text-anchor="middle">confirmado: 2</text>
+<rect class="dg-box" x="544" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="604.0" y="106" text-anchor="middle"></text>
+</svg>
+</div>
+<figcaption><b>Figura A18.8.</b> Reinyectar publica los pendientes en <code>cobros</code>, sin las cabeceras de intentos, y recién después confirma el offset.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/api/DlqService.java"><code>package lab.cobros.api;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.header.Header;
+import org.springframework.context.annotation.Profile;
+import org.springframework.kafka.core.ConsumerFactory;
+import org.springframework.stereotype.Component;
+
+import lab.cobros.Publisher;
+import lab.cobros.Topics;
+
+/**
+ * En un log no se saca un mensaje de la DLQ: lo pendiente es lo que está después del offset confirmado
+ * por el grupo dlq-replay, y reinyectar es copiarlo al topic principal y mover ese offset.
+ */
+@Component
+@Profile("api")
+public class DlqService {
+
+    private static final TopicPartition PARTITION = new TopicPartition(Topics.DLQ, 0);
+
+    private final ConsumerFactory&lt;String, String&gt; consumers;
+    private final Publisher publisher;
+
+    public DlqService(ConsumerFactory&lt;String, String&gt; consumers, Publisher publisher) {
+        this.consumers = consumers;
+        this.publisher = publisher;
+    }
+
+    public List&lt;Map&lt;String, Object&gt;&gt; pending() {
+        try (Consumer&lt;String, String&gt; consumer = consumers.createConsumer("dlq-replay", "ver")) {
+            List&lt;Map&lt;String, Object&gt;&gt; entries = new ArrayList&lt;&gt;();
+            for (ConsumerRecord&lt;String, String&gt; record : read(consumer)) {
+                Map&lt;String, Object&gt; entry = new LinkedHashMap&lt;&gt;();
+                entry.put("offset", record.offset());
+                entry.put("clave", record.key());
+                entry.put("valor", record.value());
+                for (Header header : record.headers()) {
+                    entry.put(header.key(), new String(header.value(), StandardCharsets.UTF_8));
+                }
+                entries.add(entry);
+            }
+            return entries;
+        }
+    }
+
+    /** Primero publica y después mueve el offset: si muere en el medio, se repite y el dedupe lo absorbe. */
+    public synchronized int replay() {
+        try (Consumer&lt;String, String&gt; consumer = consumers.createConsumer("dlq-replay", "mover")) {
+            List&lt;ConsumerRecord&lt;String, String&gt;&gt; records = read(consumer);
+            for (ConsumerRecord&lt;String, String&gt; record : records) {
+                publisher.send(Topics.CHARGES, record.key(), record.value());
+            }
+            if (!records.isEmpty()) {
+                long next = records.getLast().offset() + 1;
+                consumer.commitSync(Map.of(PARTITION, new OffsetAndMetadata(next)));
+            }
+            return records.size();
+        }
+    }
+
+    private List&lt;ConsumerRecord&lt;String, String&gt;&gt; read(Consumer&lt;String, String&gt; consumer) {
+        Set&lt;TopicPartition&gt; partitions = Set.of(PARTITION);
+        consumer.assign(partitions);
+        OffsetAndMetadata committed = consumer.committed(partitions).get(PARTITION);
+        if (committed == null) {
+            consumer.seekToBeginning(partitions);
+        } else {
+            consumer.seek(PARTITION, committed.offset());
+        }
+        long end = consumer.endOffsets(partitions).get(PARTITION);
+        List&lt;ConsumerRecord&lt;String, String&gt;&gt; records = new ArrayList&lt;&gt;();
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (consumer.position(PARTITION) &lt; end &amp;&amp; System.nanoTime() &lt; deadline) {
+            consumer.poll(Duration.ofMillis(500)).forEach(records::add);
+        }
+        return records;
+    }
+}</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Reinyectar al topic principal, después de arreglar la causa.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Un consumidor que reinyecta solo cada tanto, que con un mensaje envenenado es un bucle sin fin.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Reinyectar un envenenado lo devuelve a la DLQ. Y una DLQ sin alerta es un lugar donde los cobros se pierden despacio.</dd></div>
+</dl>
+<h3 id="paso-grupos">Paso 7. Otro grupo, los scripts y volver atrás</h3>
+<p>Un log no entrega y borra: cada grupo lee todo y guarda su propia posición. El grupo <code>reportes</code> cuenta los cobros pedidos por período sin que la api ni los workers se enteren. Es <dfn data-term="pubsub">publicar y suscribirse</dfn>, con memoria. Y como la posición es solo un número, se puede mover hacia atrás para reconstruir su tabla.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 202" role="img" aria-labelledby="a18f9t a18f9d">
+<title id="a18f9t">Dos grupos, dos posiciones</title>
+<desc id="a18f9d">Una partición con cinco mensajes. El grupo cobranza confirmó hasta el offset 3 y tiene lag 2. El grupo reportes confirmó hasta 5 y no tiene lag.</desc>
+<defs><marker id="a18f9a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-small" x="20" y="44" text-anchor="start">partición 0</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="160" y="16" width="111.6" height="46" rx="6"/>
+<text class="dg-tiny" x="215.8" y="36" text-anchor="middle">offset 0</text>
+<text class="dg-tiny dg-mono" x="215.8" y="52" text-anchor="middle">cobro</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="279.6" y="16" width="111.6" height="46" rx="6"/>
+<text class="dg-tiny" x="335.40000000000003" y="36" text-anchor="middle">offset 1</text>
+<text class="dg-tiny dg-mono" x="335.40000000000003" y="52" text-anchor="middle">cobro</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="399.2" y="16" width="111.6" height="46" rx="6"/>
+<text class="dg-tiny" x="455.0" y="36" text-anchor="middle">offset 2</text>
+<text class="dg-tiny dg-mono" x="455.0" y="52" text-anchor="middle">cobro</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="518.8" y="16" width="111.6" height="46" rx="6"/>
+<text class="dg-tiny" x="574.5999999999999" y="36" text-anchor="middle">offset 3</text>
+<text class="dg-tiny dg-mono" x="574.5999999999999" y="52" text-anchor="middle">cobro</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="638.4" y="16" width="111.6" height="46" rx="6"/>
+<text class="dg-tiny" x="694.1999999999999" y="36" text-anchor="middle">offset 4</text>
+<text class="dg-tiny dg-mono" x="694.1999999999999" y="52" text-anchor="middle">cobro</text>
+<text class="dg-small" x="20" y="106" text-anchor="start">cobranza</text>
+<rect class="dg-box" x="160" y="78" width="111.6" height="46" rx="6"/>
+<text class="dg-tiny" x="215.8" y="106" text-anchor="middle"></text>
+<rect class="dg-box" x="279.6" y="78" width="111.6" height="46" rx="6"/>
+<text class="dg-tiny" x="335.40000000000003" y="106" text-anchor="middle"></text>
+<rect class="dg-box" x="399.2" y="78" width="111.6" height="46" rx="6"/>
+<text class="dg-tiny" x="455.0" y="106" text-anchor="middle"></text>
+<rect class="dg-box dg-box--em" x="518.8" y="78" width="111.6" height="46" rx="6"/>
+<text class="dg-tiny" x="574.5999999999999" y="106" text-anchor="middle">confirmado: 3</text>
+<rect class="dg-warnbox" x="638.4" y="78" width="111.6" height="46" rx="6"/>
+<text class="dg-tiny" x="694.1999999999999" y="106" text-anchor="middle">lag 2</text>
+<text class="dg-small" x="20" y="168" text-anchor="start">reportes</text>
+<rect class="dg-box" x="160" y="140" width="111.6" height="46" rx="6"/>
+<text class="dg-tiny" x="215.8" y="168" text-anchor="middle"></text>
+<rect class="dg-box" x="279.6" y="140" width="111.6" height="46" rx="6"/>
+<text class="dg-tiny" x="335.40000000000003" y="168" text-anchor="middle"></text>
+<rect class="dg-box" x="399.2" y="140" width="111.6" height="46" rx="6"/>
+<text class="dg-tiny" x="455.0" y="168" text-anchor="middle"></text>
+<rect class="dg-box" x="518.8" y="140" width="111.6" height="46" rx="6"/>
+<text class="dg-tiny" x="574.5999999999999" y="168" text-anchor="middle"></text>
+<rect class="dg-ok" x="638.4" y="140" width="111.6" height="46" rx="6"/>
+<text class="dg-tiny" x="694.1999999999999" y="168" text-anchor="middle">confirmado: 5</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.9.</b> El <dfn data-term="consumer-lag">lag</dfn> de una partición es el final del log menos lo confirmado.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/reports/ReportsListener.java"><code>package lab.cobros.reports;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.kafka.support.Acknowledgment;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import lab.cobros.Event;
+import lab.cobros.EventCodec;
+import lab.cobros.Topics;
+
+/** Otro grupo sobre el mismo topic: lee todo, a su ritmo, y arma una tabla que se puede reconstruir. */
+@Component
+@Profile("reports")
+class ReportsListener {
+
+    private static final Logger log = LoggerFactory.getLogger(ReportsListener.class);
+
+    private final EventCodec codec;
+    private final JdbcClient jdbc;
+    private final TransactionTemplate tx;
+
+    ReportsListener(EventCodec codec, JdbcClient jdbc, TransactionTemplate tx) {
+        this.codec = codec;
+        this.jdbc = jdbc;
+        this.tx = tx;
+    }
+
+    @KafkaListener(id = "reportes", topics = Topics.CHARGES)
+    void on(ConsumerRecord&lt;String, String&gt; record, Acknowledgment ack) {
+        try {
+            count(codec.read(record.value()));
+        } catch (EventCodec.InvalidEventException e) {
+            log.warn("salto {}-{}@{}: {}", record.topic(), record.partition(), record.offset(), e.getMessage());
+        }
+        ack.acknowledge();
+    }
+
+    private void count(Event event) {
+        if (!Event.CHARGE_DUE.equals(event.type())) {
+            return;
+        }
+        tx.executeWithoutResult(status -&gt; {
+            int fresh = jdbc.sql("""
+                    INSERT INTO processed_events (consumer, event_id) VALUES ('reportes', :event)
+                    ON CONFLICT DO NOTHING""").param("event", event.eventId()).update();
+            if (fresh == 1) {
+                jdbc.sql("""
+                        INSERT INTO period_totals (period, events) VALUES (:period, 1)
+                        ON CONFLICT (period) DO UPDATE SET events = period_totals.events + 1""")
+                        .param("period", event.period()).update();
+            }
+        });
+    }
+}</code></pre>
+<pre data-lang="bash" data-file="scripts/lib.sh"><code># Se carga con "source". En Git Bash, sin esta variable las rutas /opt/kafka/... se convierten a rutas de Windows.
+export MSYS_NO_PATHCONV=1
+API=${API:-http://localhost:8080}
+
+kafka() {  # kafka kafka-topics.sh --describe ...
+  local tool=$1; shift
+  docker compose exec -T kafka "/opt/kafka/bin/$tool" --bootstrap-server localhost:19092 "$@"
+}
+
+sql() {
+  docker compose exec -T postgres psql -U app -d app -c "$1"
+}</code></pre>
+<pre data-lang="bash" data-file="scripts/grupo.sh"><code>#!/usr/bin/env bash
+# Particiones, dueño, offset confirmado, final del log y lag de un grupo. Uso: bash scripts/grupo.sh [grupo]
+set -euo pipefail
+source "$(dirname "$0")/lib.sh"
+kafka kafka-consumer-groups.sh --describe --group "${1:-cobranza}"</code></pre>
+<pre data-lang="bash" data-file="scripts/ver.sh"><code>#!/usr/bin/env bash
+# Lee un topic desde el principio, sin grupo fijo. Uso: bash scripts/ver.sh [topic]
+set -euo pipefail
+source "$(dirname "$0")/lib.sh"
+kafka kafka-console-consumer.sh --topic "${1:-cobros}" --from-beginning --timeout-ms 5000 \
+  --formatter-property print.partition=true --formatter-property print.offset=true \
+  --formatter-property print.key=true --formatter-property print.headers=true</code></pre>
+<pre data-lang="bash" data-file="scripts/reprocesar.sh"><code>#!/usr/bin/env bash
+# Reconstruye la tabla de reportes leyendo el log otra vez. El grupo tiene que estar sin miembros.
+set -euo pipefail
+source "$(dirname "$0")/lib.sh"
+docker compose stop reports
+kafka kafka-consumer-groups.sh --group reportes --topic cobros --reset-offsets --to-earliest --execute
+sql "BEGIN; DELETE FROM processed_events WHERE consumer = 'reportes'; TRUNCATE period_totals; COMMIT;"
+docker compose start reports</code></pre>
+<pre data-lang="bash" data-file="scripts/retencion.sh"><code>#!/usr/bin/env bash
+# Un topic aparte con retención de 10 s: el offset más viejo disponible avanza solo.
+set -euo pipefail
+source "$(dirname "$0")/lib.sh"
+
+producir() {
+  docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
+    --bootstrap-server localhost:19092 --topic retencion
+}
+
+kafka kafka-topics.sh --create --if-not-exists --topic retencion --partitions 1 --replication-factor 1 \
+  --config retention.ms=10000 --config segment.ms=5000
+seq 1 100 | producir
+echo "Antes (topic:particion:offset): el más viejo y el final"
+kafka kafka-get-offsets.sh --topic retencion --time -2
+kafka kafka-get-offsets.sh --topic retencion --time -1
+sleep 15
+# Un mensaje nuevo cierra el segmento viejo, que ya se puede borrar.
+echo nuevo | producir
+sleep 15
+echo "Después"
+kafka kafka-get-offsets.sh --topic retencion --time -2
+kafka kafka-get-offsets.sh --topic retencion --time -1</code></pre>
+<p>La <strong>retención</strong> borra mensajes por antigüedad o tamaño, se hayan leído o no. Por defecto son 7 días <span class="badge badge--doc">Documentado</span>. Volver atrás solo llega hasta ahí, y un grupo cuyo lag supera la retención pierde mensajes sin ningún error.</p>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Reprocesar borrando la proyección y sus marcas y moviendo el offset, con el grupo detenido.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Crear un grupo nuevo con otro nombre, que también sirve y deja el anterior para comparar.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Mover el offset del grupo <code>cobranza</code> con el dedupe apagado cobra todo otra vez.</dd></div>
+</dl>
+<h3 id="paso-arranque">Paso 8. Arrancar y mirar el camino</h3>
+<pre data-lang="bash"><code>docker compose up -d --build
+source scripts/lib.sh
+kafka kafka-topics.sh --describe --topic cobros
+curl -s -X POST localhost:8080/api/cobros -H 'Content-Type: application/json' -d '{"periodo":"2027-01"}'
+curl -s localhost:8080/api/informe
+bash scripts/grupo.sh</code></pre>
+<p>Tiene que aparecer el topic con <code>PartitionCount: 6</code>, después <code>{"publicados":30}</code>, y un informe con 30 cobros, 30 distintos, 0 duplicados y 29&#8239;700 centavos (30 × 990), con 30 eventos de 2027-01 en <code>reportes</code>. Si el informe muestra menos, todavía están procesando: repítelo. <code>grupo.sh</code> lista las 6 particiones con <code>LAG</code> en 0, y la suma de la columna <code>LOG-END-OFFSET</code> es 30.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="a18f22t a18f22d">
+<title id="a18f22t">El camino de una tanda</title>
+<desc id="a18f22d">La api publica 30 eventos, las 6 particiones los guardan, el grupo cobranza confirma sus offsets y el informe muestra el total.</desc>
+<defs><marker id="a18f22a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">POST /api/cobros</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">30 publicados</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#a18f22a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">6 particiones</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">suman 30</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#a18f22a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">cobranza</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">lag 0</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#a18f22a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">informe</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">29 700 centavos</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.9b.</b> Los cuatro lugares donde mirar antes de provocar nada.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Comprobar primero el camino feliz, con el informe y el lag.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Empezar por las fallas, sin saber cómo se ve el sistema sano.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un puerto ocupado (8080, 9092, 5436 o 6435) impide arrancar ese servicio: mira <code>docker compose ps</code>.</dd></div>
+</dl>
+<h2 id="decisiones">Decisiones guiadas</h2>
+<p>Ocho decisiones sobre este mismo sistema. Respóndelas antes de provocar las fallas.</p>
+<div data-exercise="a18-kafka"></div>
+<h2 id="comprueba">Cómo comprobar que funciona</h2>
+<h3 id="comprueba-pruebas">Las pruebas</h3>
+<p>Cinco pruebas son solo de hilos, sin Kafka ni base, y se explican en <a href="#hilos">La versión con hilos</a>. Las otras cinco levantan un Kafka y un PostgreSQL con Testcontainers, y prueban el recorrido completo por HTTP. Cada una usa su cliente y su período para no pisarse. Los plazos de reintento bajan a 1 y 2 segundos, y la guardia de orden va encendida.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 240" role="img" aria-labelledby="a18f10t a18f10d">
+<title id="a18f10t">Qué cubren las cinco pruebas de integración</title>
+<desc id="a18f10d">Repetido, envenenado, DLQ y reinyección, orden y concurrencia sobre el mismo evento.</desc>
+<defs><marker id="a18f10a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">dos tandas</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">30 cobros, no 60</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#a18f10a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">veneno</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">a la DLQ</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#a18f10a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">banco caído</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">DLQ y reinyectar</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#a18f10a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">precio</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">no se adelanta</text>
+<path class="dg-edge" d="M673.75 92 V120 H96.25 V128" marker-end="url(#a18f10a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="130" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="156" text-anchor="middle">dos hilos</text>
+<text class="dg-tiny" x="96.25" y="176" text-anchor="middle">un solo cobro</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.10.</b> Una prueba por cada promesa de la guía.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/test/java/lab/cobros/TestcontainersConfig.java"><code>package lab.cobros;
+
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Bean;
+import org.testcontainers.kafka.KafkaContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+@TestConfiguration(proxyBeanMethods = false)
+class TestcontainersConfig {
+
+    @Bean
+    @ServiceConnection
+    PostgreSQLContainer postgres() {
+        return new PostgreSQLContainer("postgres:18.7-alpine");
+    }
+
+    @Bean
+    @ServiceConnection
+    KafkaContainer kafka() {
+        return new KafkaContainer("apache/kafka:4.4.0");
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/cobros/CobrosTest.java"><code>package lab.cobros;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.ActiveProfiles;
+
+import lab.cobros.worker.Processor;
+
+/** Kafka y PostgreSQL de verdad. Cada prueba usa su período y su cliente para no pisarse con las otras. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "spring.flyway.enabled=true", "spring.kafka.listener.poll-timeout=200ms",
+        "cobros.order-guard=true", "cobros.retry-first=1s", "cobros.retry-second=2s"})
+@ActiveProfiles({"api", "worker", "reports"})
+@Import(TestcontainersConfig.class)
+class CobrosTest {
+
+    @Value("${local.server.port}")
+    int port;
+
+    @Autowired
+    JdbcClient jdbc;
+
+    @Autowired
+    Processor processor;
+
+    private final HttpClient http = HttpClient.newHttpClient();
+
+    @Test
+    void pedirDosVecesElMismoCobroCobraUnaVez() throws Exception {
+        send("POST", "/api/cobros", "{\"periodo\":\"2027-01\"}");
+        send("POST", "/api/cobros", "{\"periodo\":\"2027-01\"}");
+        await().atMost(Duration.ofSeconds(40)).until(() -&gt; charges("2027-01") == 30);
+        await().during(Duration.ofSeconds(3)).atMost(Duration.ofSeconds(6)).until(() -&gt; charges("2027-01") == 30);
+    }
+
+    @Test
+    void unMensajeQueNoSeLeeVaALaDlqYNoFrenaALosDemas() throws Exception {
+        send("POST", "/api/veneno", "{\"cliente\":\"cus-30\"}");
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -&gt; assertThat(send("GET", "/api/dlq", null)).contains("esto no es json"));
+    }
+
+    @Test
+    void loQueFallaSiempreTerminaEnLaDlqYSePuedeReinyectar() throws Exception {
+        send("POST", "/api/clientes/cus-02/fallas", "{\"tipo\":\"cobro.pedido\",\"veces\":-1}");
+        send("POST", "/api/cobros", "{\"periodo\":\"2027-02\"}");
+        await().atMost(Duration.ofSeconds(40))
+                .untilAsserted(() -&gt; assertThat(send("GET", "/api/dlq", null)).contains("cobro:cus-02:2027-02"));
+        assertThat(charged("cus-02", "2027-02")).isEmpty();
+
+        send("POST", "/api/clientes/cus-02/fallas", "{\"tipo\":\"cobro.pedido\",\"veces\":0}");
+        send("POST", "/api/dlq/reinyectar", "");
+        await().atMost(Duration.ofSeconds(40)).until(() -&gt; charged("cus-02", "2027-02").size() == 1);
+    }
+
+    /** El cambio de precio falla una vez; el cobro que venía detrás tiene que esperarlo. */
+    @Test
+    void elCobroNoSeAdelantaAlCambioDePrecio() throws Exception {
+        send("POST", "/api/clientes/cus-03/fallas", "{\"tipo\":\"precio.cambiado\",\"veces\":1}");
+        send("PUT", "/api/clientes/cus-03/precio", "{\"precio\":1990}");
+        send("POST", "/api/cobros", "{\"periodo\":\"2027-03\"}");
+        await().atMost(Duration.ofSeconds(40))
+                .untilAsserted(() -&gt; assertThat(charged("cus-03", "2027-03")).containsExactly(1990));
+    }
+
+    /** Dos procesos con el mismo evento en la mano, como después de un rebalanceo. */
+    @Test
+    void elMismoEventoEnDosHilosALaVezSeAplicaUnaVez() throws Exception {
+        Event event = new Event("cobro:cus-04:2030-01", Event.CHARGE_DUE, "cus-04", 1, "2030-01", null);
+        CountDownLatch start = new CountDownLatch(1);
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Callable&lt;Processor.Result&gt; work = () -&gt; {
+                start.await();
+                return processor.process("cobranza", event);
+            };
+            Future&lt;Processor.Result&gt; first = pool.submit(work);
+            Future&lt;Processor.Result&gt; second = pool.submit(work);
+            start.countDown();
+            assertThat(List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(Processor.Result.APPLIED, Processor.Result.DUPLICATE);
+        }
+        assertThat(charged("cus-04", "2030-01")).hasSize(1);
+    }
+
+    private long charges(String period) {
+        return jdbc.sql("SELECT count(*) FROM charges WHERE period = :p").param("p", period)
+                .query(Long.class).single();
+    }
+
+    private List&lt;Integer&gt; charged(String customer, String period) {
+        return jdbc.sql("SELECT amount_cents FROM charges WHERE customer_id = :c AND period = :p")
+                .param("c", customer).param("p", period).query(Integer.class).list();
+    }
+
+    private String send(String method, String path, String body) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Content-Type", "application/json")
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        HttpResponse&lt;String&gt; response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isLessThan(300);
+        return response.body();
+    }
+}</code></pre>
+<pre data-lang="bash"><code>./mvnw verify</code></pre>
+<p>Tiene que terminar en <code>BUILD SUCCESS</code> con 10 pruebas y ninguna falla. Con Docker apagado, las cinco de <code>CobrosTest</code> fallan al arrancar los contenedores y las de hilos pasan. Las fallas que siguen las provocas a mano, con el compose.</p>
+<h3 id="comprueba-f1">Falla 1: el mismo cobro dos veces</h3>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 1: el mismo cobro dos veces</p>
+<p><b>Antes de provocarla:</b> <code>docker compose down -v &amp;&amp; docker compose up -d</code>.</p><p><b>Provócala.</b> Pide la tanda de 2027-01 dos veces seguidas y mira el informe y el topic:<pre data-lang="bash"><code>curl -s -X POST localhost:8080/api/cobros -H 'Content-Type: application/json' -d '{"periodo":"2027-01"}'
+curl -s -X POST localhost:8080/api/cobros -H 'Content-Type: application/json' -d '{"periodo":"2027-01"}'
+sleep 10
+curl -s localhost:8080/api/informe
+source scripts/lib.sh
+kafka kafka-get-offsets.sh --topic cobros --time -1
+docker compose logs worker | grep -c DUPLICATE</code></pre>
+</p><p><b>Qué tiene que pasar.</b> El topic tiene 60 mensajes (suma los offsets finales de las 6 particiones), el informe tiene 30 cobros y el último comando imprime 30. Repite todo con <code>down -v</code> y <code>DEDUPE=false docker compose up -d</code>: 60 cobros y 30 duplicados. <b>Por qué importa.</b> Un cliente que reintenta o una persona que aprieta dos veces el botón son el caso normal. El productor idempotente no lo ve. Vuelve a dejar el dedupe encendido con <code>docker compose up -d</code>.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 202" role="img" aria-labelledby="a18f11t a18f11d">
+<title id="a18f11t">Dos tandas en el log</title>
+<desc id="a18f11d">El topic tiene dos mensajes por cliente con el mismo eventId; la tabla charges tiene uno.</desc>
+<defs><marker id="a18f11a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-small" x="20" y="44" text-anchor="start">en el log</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="160" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="36" text-anchor="middle">tanda 1</text>
+<text class="dg-tiny dg-mono" x="220.0" y="52" text-anchor="middle">cobro:cus-01</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="288" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="36" text-anchor="middle">tanda 2</text>
+<text class="dg-tiny dg-mono" x="348.0" y="52" text-anchor="middle">cobro:cus-01</text>
+<text class="dg-small" x="20" y="106" text-anchor="start">con dedupe</text>
+<rect class="dg-ok" x="160" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="98" text-anchor="middle">APPLIED</text>
+<text class="dg-tiny dg-mono" x="220.0" y="114" text-anchor="middle">1 cobro</text>
+<rect class="dg-box" x="288" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="98" text-anchor="middle">DUPLICATE</text>
+<text class="dg-tiny dg-mono" x="348.0" y="114" text-anchor="middle">nada</text>
+<text class="dg-small" x="20" y="168" text-anchor="start">sin dedupe</text>
+<rect class="dg-ok" x="160" y="140" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="160" text-anchor="middle">APPLIED</text>
+<text class="dg-tiny dg-mono" x="220.0" y="176" text-anchor="middle">1 cobro</text>
+<rect class="dg-bad" x="288" y="140" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="160" text-anchor="middle">APPLIED</text>
+<text class="dg-tiny dg-mono" x="348.0" y="176" text-anchor="middle">otro cobro</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.11.</b> El offset es distinto; el hecho es el mismo.</figcaption>
+</figure>
+<h3 id="comprueba-f2">Falla 2: el worker muere entre el cobro y el offset</h3>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 2: el worker muere entre el cobro y el offset</p>
+<p><b>Antes de provocarla:</b> <code>docker compose down -v &amp;&amp; docker compose up -d</code>.</p><p><b>Provócala.</b> El worker se apaga solo después del commit del cobro de cus-07, sin confirmar:<pre data-lang="bash"><code>CRASH_ON=cobro:cus-07:2027-01 docker compose up -d worker
+curl -s -X POST localhost:8080/api/cobros -H 'Content-Type: application/json' -d '{"periodo":"2027-01"}'
+sleep 5
+docker compose ps -a worker
+bash scripts/grupo.sh
+docker compose up -d worker     # sin CRASH_ON
+sleep 60
+curl -s localhost:8080/api/informe</code></pre>
+</p><p><b>Qué tiene que pasar.</b> El contenedor queda en <code>Exited (137)</code> y <code>grupo.sh</code> muestra lag. El worker nuevo tarda hasta 45&#8239;s en recibir esas particiones, porque el broker espera <code>session.timeout.ms</code> antes de dar por muerto al anterior. Después, su log dice <code>DUPLICATE cobro:cus-07:2027-01</code> y el informe tiene 30 cobros. Con <code>DEDUPE=false</code> en los dos arranques salen 31: el único repetido es cus-07. <b>Por qué importa.</b> Es la ventana que no se puede cerrar: entre dos sistemas no hay una transacción común. Lo que se puede es que repetir no haga daño. Deja el worker sin <code>CRASH_ON</code>.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 308" role="img" aria-labelledby="a18f12t a18f12d">
+<title id="a18f12t">Muerte entre el efecto y el offset</title>
+<desc id="a18f12d">El worker guarda el cobro de cus-07, muere, y el nuevo worker recibe el mismo mensaje.</desc>
+<defs><marker id="a18f12-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a18f12-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a18f12-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a18f12-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">Kafka</text>
+<path class="dg-frame" d="M70.0 40 V298"/>
+<rect class="dg-box" x="218.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="280.0" y="29" text-anchor="middle" style="font-size:13.5px">worker 1</text>
+<path class="dg-frame" d="M280.0 40 V298"/>
+<rect class="dg-box" x="428.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="490.0" y="29" text-anchor="middle" style="font-size:13.5px">PostgreSQL</text>
+<path class="dg-frame" d="M490.0 40 V298"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">worker 2</text>
+<path class="dg-frame" d="M700.0 40 V298"/>
+<path class="dg-edge" d="M73.0 72 L275.0 72" marker-end="url(#a18f12-a)"/>
+<rect x="149.2" y="55" width="51.599999999999994" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="66" text-anchor="middle">cus-07</text>
+<path class="dg-edge" d="M283.0 106 L485.0 106" marker-end="url(#a18f12-a)"/>
+<rect x="359.2" y="89" width="51.599999999999994" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="100" text-anchor="middle">COMMIT</text>
+<path d="M20 138 H750" stroke="var(--fail)" stroke-width="1.2" stroke-dasharray="6 5"/>
+<rect x="235.0" y="127" width="300" height="22" rx="3" fill="var(--paper-sunk)"/>
+<text class="dg-small" x="385.0" y="142" text-anchor="middle" style="fill:var(--fail)">halt(137): no hay commit del offset</text>
+<rect x="80.0" y="160" width="97" height="24" rx="3" fill="var(--paper-3)" stroke="var(--rule-strong)"/>
+<text class="dg-tiny" x="90.0" y="176">espera 45 s</text>
+<path class="dg-edge" style="stroke:var(--l-queue);stroke-dasharray:6 4" d="M73.0 208 L695.0 208" marker-end="url(#a18f12-q)"/>
+<rect x="329.5" y="191" width="111.0" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="202" text-anchor="middle">cus-07 otra vez</text>
+<path class="dg-edge" d="M697.0 242 L495.0 242" marker-end="url(#a18f12-a)"/>
+<rect x="536.2" y="225" width="117.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="595.0" y="236" text-anchor="middle">marca: ya existe</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.12.</b> Los mensajes anteriores de esa partición ya estaban confirmados; solo vuelve el que quedó en el aire.</figcaption>
+</figure>
+<h3 id="comprueba-f3">Falla 3: un mensaje envenenado</h3>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 3: un mensaje envenenado</p>
+<p><b>Antes de provocarla:</b> <code>docker compose down -v &amp;&amp; docker compose up -d</code>.</p><p><b>Provócala.</b> Primero la versión que no lo aparta. Publica el veneno en la partición de cus-05 y pide la tanda:<pre data-lang="bash"><code>POISON=block docker compose up -d worker
+curl -s -X POST localhost:8080/api/veneno -H 'Content-Type: application/json' -d '{"cliente":"cus-05"}'
+curl -s -X POST localhost:8080/api/cobros -H 'Content-Type: application/json' -d '{"periodo":"2027-01"}'
+sleep 10
+bash scripts/grupo.sh
+curl -s localhost:8080/api/informe
+
+docker compose up -d worker     # POISON=dlq, el valor por defecto
+sleep 15
+curl -s localhost:8080/api/informe
+curl -s localhost:8080/api/dlq</code></pre>
+</p><p><b>Qué tiene que pasar.</b> Con <code>block</code>, el log repite el error una vez por segundo, una sola partición queda con lag y faltan los cobros de los clientes que comparten partición con cus-05. Con <code>dlq</code>, el informe llega a 30 y la DLQ muestra el mensaje con su <code>error</code> y su <code>origen</code>. <b>Por qué importa.</b> Un solo registro mal formado puede detener los cobros de una parte de los clientes mientras el resto funciona, que es difícil de ver en un promedio. El mensaje queda en la DLQ: reinyectarlo lo devuelve ahí.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 140" role="img" aria-labelledby="a18f13t a18f13d">
+<title id="a18f13t">Bloquear o apartar</title>
+<desc id="a18f13d">Con block la partición no pasa del veneno; con dlq lo copia y sigue.</desc>
+<defs><marker id="a18f13a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-small" x="20" y="44" text-anchor="start">block</text>
+<rect class="dg-bad" x="160" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="36" text-anchor="middle">veneno</text>
+<text class="dg-tiny dg-mono" x="220.0" y="52" text-anchor="middle">reintenta</text>
+<rect class="dg-warnbox" x="288" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="36" text-anchor="middle">cus-05</text>
+<text class="dg-tiny dg-mono" x="348.0" y="52" text-anchor="middle">espera</text>
+<rect class="dg-warnbox" x="416" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="476.0" y="36" text-anchor="middle">otro</text>
+<text class="dg-tiny dg-mono" x="476.0" y="52" text-anchor="middle">espera</text>
+<text class="dg-small" x="20" y="106" text-anchor="start">dlq</text>
+<rect class="dg-warnbox" x="160" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="98" text-anchor="middle">veneno</text>
+<text class="dg-tiny dg-mono" x="220.0" y="114" text-anchor="middle">a la DLQ</text>
+<rect class="dg-ok" x="288" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="98" text-anchor="middle">cus-05</text>
+<text class="dg-tiny dg-mono" x="348.0" y="114" text-anchor="middle">cobrado</text>
+<rect class="dg-ok" x="416" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="476.0" y="98" text-anchor="middle">otro</text>
+<text class="dg-tiny dg-mono" x="476.0" y="114" text-anchor="middle">cobrado</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.13.</b> El daño de un envenenado es lo que hace esperar detrás.</figcaption>
+</figure>
+<h3 id="comprueba-f4">Falla 4: el banco no responde para un cliente</h3>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 4: el banco no responde para un cliente</p>
+<p><b>Antes de provocarla:</b> <code>docker compose down -v &amp;&amp; docker compose up -d</code>.</p><p><b>Provócala.</b> Haz que todos los cobros de cus-02 fallen, mira la DLQ a los 40 segundos, arregla la causa y reinyecta:<pre data-lang="bash"><code>curl -s -X POST localhost:8080/api/clientes/cus-02/fallas -H 'Content-Type: application/json' -d '{"tipo":"cobro.pedido","veces":-1}'
+curl -s -X POST localhost:8080/api/cobros -H 'Content-Type: application/json' -d '{"periodo":"2027-01"}'
+sleep 40
+curl -s localhost:8080/api/informe
+curl -s localhost:8080/api/dlq
+curl -s -X POST localhost:8080/api/clientes/cus-02/fallas -H 'Content-Type: application/json' -d '{"tipo":"cobro.pedido","veces":0}'
+curl -s -X POST localhost:8080/api/dlq/reinyectar
+sleep 3
+curl -s localhost:8080/api/informe</code></pre>
+</p><p><b>Qué tiene que pasar.</b> El log muestra <code>reintento 2 en 5 s</code>, <code>reintento 3 en 30 s</code> y <code>a la DLQ</code>. El informe queda en 29 mientras los demás ya se cobraron. La reinyección responde <code>{"reinyectados":1}</code> y el informe llega a 30. <b>Por qué importa.</b> Los otros 29 clientes no esperaron por uno. Y el que falló no se perdió: está guardado con su motivo. No queda nada por deshacer.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 240" role="img" aria-labelledby="a18f14t a18f14d">
+<title id="a18f14t">El cobro de cus-02</title>
+<desc id="a18f14d">Tres intentos, DLQ, arreglo y reinyección.</desc>
+<defs><marker id="a18f14a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">intento 1</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">falla</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#a18f14a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">a los 5 s</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">falla</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#a18f14a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">30 s más</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">falla</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#a18f14a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">DLQ</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">espera a alguien</text>
+<path class="dg-edge" d="M673.75 92 V120 H96.25 V128" marker-end="url(#a18f14a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="20" y="130" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="156" text-anchor="middle">veces = 0</text>
+<text class="dg-tiny" x="96.25" y="176" text-anchor="middle">causa resuelta</text>
+<path class="dg-edge" d="M174.5 165 H208.5" marker-end="url(#a18f14a)"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="212.5" y="130" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="156" text-anchor="middle">reinyectar</text>
+<text class="dg-tiny" x="288.75" y="176" text-anchor="middle">cobrado</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.14.</b> La reinyección va después de arreglar, no antes.</figcaption>
+</figure>
+<h3 id="comprueba-f5">Falla 5: el reintento desordena</h3>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 5: el reintento desordena</p>
+<p><b>Antes de provocarla:</b> <code>docker compose down -v &amp;&amp; docker compose up -d</code>.</p><p><b>Provócala.</b> El próximo cambio de precio de cus-03 falla una vez. Después cambia el precio y pide la tanda:<pre data-lang="bash"><code>curl -s -X POST localhost:8080/api/clientes/cus-03/fallas -H 'Content-Type: application/json' -d '{"tipo":"precio.cambiado","veces":1}'
+curl -s -X PUT localhost:8080/api/clientes/cus-03/precio -H 'Content-Type: application/json' -d '{"precio":1990}'
+curl -s -X POST localhost:8080/api/cobros -H 'Content-Type: application/json' -d '{"periodo":"2027-01"}'
+sleep 12
+curl -s localhost:8080/api/clientes/cus-03</code></pre>
+</p><p><b>Qué tiene que pasar.</b> El cliente queda con <code>price_cents</code> 1990 y un cobro de <strong>990</strong>: se cobró el precio viejo. Repite desde cero con <code>ORDER_GUARD=true docker compose up -d</code>: el cobro es de 1990 y el log muestra que el cobro también pasó por el reintento. <b>Por qué importa.</b> No hay excepción, ni mensaje en la DLQ, ni alerta. Es un dato incorrecto que se descubre cuando un cliente reclama. Apaga la guardia si quieres seguir con el valor por defecto.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 140" role="img" aria-labelledby="a18f15t a18f15d">
+<title id="a18f15t">El orden en que se aplican</title>
+<desc id="a18f15d">Sin guardia el cobro se aplica antes que el precio; con guardia, después.</desc>
+<defs><marker id="a18f15a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-small" x="20" y="44" text-anchor="start">sin guardia</text>
+<rect class="dg-bad" x="160" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="36" text-anchor="middle">1. cobro v2</text>
+<text class="dg-tiny dg-mono" x="220.0" y="52" text-anchor="middle">990</text>
+<rect class="dg-box" x="288" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="36" text-anchor="middle">2. precio v1</text>
+<text class="dg-tiny dg-mono" x="348.0" y="52" text-anchor="middle">1990</text>
+<text class="dg-small" x="20" y="106" text-anchor="start">con guardia</text>
+<rect class="dg-ok" x="160" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="98" text-anchor="middle">1. precio v1</text>
+<text class="dg-tiny dg-mono" x="220.0" y="114" text-anchor="middle">1990</text>
+<rect class="dg-ok" x="288" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="98" text-anchor="middle">2. cobro v2</text>
+<text class="dg-tiny dg-mono" x="348.0" y="114" text-anchor="middle">1990</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.15.</b> La versión convierte un error callado en un reintento.</figcaption>
+</figure>
+<h3 id="comprueba-f6">Falla 6: un rebalanceo a mitad de un cobro</h3>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 6: un rebalanceo a mitad de un cobro</p>
+<p><b>Antes de provocarla:</b> <code>docker compose down -v &amp;&amp; docker compose up -d</code>.</p><p><b>Provócala.</b> Dos workers, un evento que tarda 15&#8239;s y un <code>max.poll.interval.ms</code> de 10&#8239;s:<pre data-lang="bash"><code>PROCESS_MS=15000 MAX_POLL_INTERVAL_MS=10000 docker compose up -d --scale worker=2
+sleep 10
+curl -s -X PUT localhost:8080/api/clientes/cus-09/precio -H 'Content-Type: application/json' -d '{"precio":1290}'
+sleep 30
+docker compose logs worker
+bash scripts/grupo.sh</code></pre>
+</p><p><b>Qué tiene que pasar.</b> El worker que tomó el mensaje avisa que superó <code>max.poll.interval.ms</code> y deja el grupo. El otro recibe la partición y el mismo mensaje, espera en la marca de procesado a que el primero confirme y lo registra como <code>DUPLICATE</code>. El primero puede mostrar un <code>CommitFailedException</code> al querer confirmar. El precio se aplicó una vez. <b>Por qué importa.</b> Que un consumidor deje de ser dueño no detiene su código. Dos procesos tienen el mismo mensaje en la mano y solo la base lo ordena. Vuelve a los valores por defecto con <code>docker compose up -d --scale worker=1</code>.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 376" role="img" aria-labelledby="a18f16t a18f16d">
+<title id="a18f16t">Dos dueños del mismo mensaje</title>
+<desc id="a18f16d">El primer worker pasa el plazo, el segundo recibe la partición y espera en la marca.</desc>
+<defs><marker id="a18f16-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a18f16-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a18f16-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a18f16-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">worker 1</text>
+<path class="dg-frame" d="M70.0 40 V366"/>
+<rect class="dg-box" x="218.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="280.0" y="29" text-anchor="middle" style="font-size:13.5px">PostgreSQL</text>
+<path class="dg-frame" d="M280.0 40 V366"/>
+<rect class="dg-box" x="428.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="490.0" y="29" text-anchor="middle" style="font-size:13.5px">Kafka</text>
+<path class="dg-frame" d="M490.0 40 V366"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">worker 2</text>
+<path class="dg-frame" d="M700.0 40 V366"/>
+<path class="dg-edge" d="M487.0 72 L75.0 72" marker-end="url(#a18f16-a)"/>
+<rect x="221.2" y="55" width="117.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="280.0" y="66" text-anchor="middle">precio de cus-09</text>
+<path class="dg-edge" d="M73.0 106 L275.0 106" marker-end="url(#a18f16-a)"/>
+<rect x="129.4" y="89" width="91.19999999999999" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="100" text-anchor="middle">marca (15 s)</text>
+<rect x="500.0" y="126" width="111" height="24" rx="3" fill="var(--paper-3)" stroke="var(--rule-strong)"/>
+<text class="dg-tiny" x="510.0" y="142">10 s sin poll</text>
+<path class="dg-edge" style="stroke:var(--l-queue);stroke-dasharray:6 4" d="M493.0 174 L695.0 174" marker-end="url(#a18f16-q)"/>
+<rect x="546.1" y="157" width="97.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="595.0" y="168" text-anchor="middle">mismo mensaje</text>
+<path class="dg-edge" d="M697.0 208 L285.0 208" marker-end="url(#a18f16-a)"/>
+<rect x="441.1" y="191" width="97.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="490.0" y="202" text-anchor="middle">marca: espera</text>
+<path class="dg-edge" d="M73.0 242 L275.0 242" marker-end="url(#a18f16-a)"/>
+<rect x="149.2" y="225" width="51.599999999999994" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="175.0" y="236" text-anchor="middle">COMMIT</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M283.0 276 L695.0 276" marker-end="url(#a18f16-r)"/>
+<rect x="460.9" y="259" width="58.199999999999996" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="490.0" y="270" text-anchor="middle">0 filas</text>
+<path class="dg-edge" style="stroke:var(--fail)" d="M73.0 310 L485.0 310" marker-end="url(#a18f16-f)"/>
+<rect x="221.2" y="293" width="117.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="280.0" y="304" text-anchor="middle">commit rechazado</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.16.</b> El arreglo no es subir el plazo sin límite: es que cada lote termine a tiempo, con menos registros por <code>poll</code>.</figcaption>
+</figure>
+<h3 id="comprueba-f7">Falla 7: el lag crece y los workers de sobra</h3>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 7: el lag crece y los workers de sobra</p>
+<p><b>Antes de provocarla:</b> <code>docker compose down -v &amp;&amp; docker compose up -d</code>.</p><p><b>Provócala.</b> Cada cobro tarda 1&#8239;s. Pide la tanda, mira el lag y después escala, repitiendo la variable:<pre data-lang="bash"><code>PROCESS_MS=1000 docker compose up -d
+curl -s -X POST localhost:8080/api/cobros -H 'Content-Type: application/json' -d '{"periodo":"2027-01"}'
+bash scripts/grupo.sh
+PROCESS_MS=1000 docker compose up -d --scale worker=3
+bash scripts/grupo.sh
+PROCESS_MS=1000 docker compose up -d --scale worker=8
+source scripts/lib.sh
+kafka kafka-consumer-groups.sh --describe --group cobranza --members</code></pre>
+</p><p><b>Qué tiene que pasar.</b> Con un worker, los 30 cobros tardan al menos 30&#8239;s (30 × 1&#8239;s, uno por vez). Con tres tardan al menos 10&#8239;s, y más si una partición juntó más clientes. Con ocho, dos miembros aparecen con 0 particiones. El log de los workers muestra qué particiones se quitan y se asignan en cada cambio. <b>Por qué importa.</b> Escalar consumidores tiene un techo que se decidió al crear el topic. Vuelve a <code>docker compose up -d --scale worker=1</code>.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 202" role="img" aria-labelledby="a18f17t a18f17d">
+<title id="a18f17t">Seis particiones y ocho workers</title>
+<desc id="a18f17d">Seis workers tienen una partición cada uno y dos no tienen ninguna.</desc>
+<defs><marker id="a18f17a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-small" x="20" y="44" text-anchor="start">particiones</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="160" y="16" width="91.6667" height="46" rx="6"/>
+<text class="dg-tiny" x="205.83333333333334" y="44" text-anchor="middle">p0</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="259.667" y="16" width="91.6667" height="46" rx="6"/>
+<text class="dg-tiny" x="305.5" y="44" text-anchor="middle">p1</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="359.333" y="16" width="91.6667" height="46" rx="6"/>
+<text class="dg-tiny" x="405.1666666666667" y="44" text-anchor="middle">p2</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="459" y="16" width="91.6667" height="46" rx="6"/>
+<text class="dg-tiny" x="504.8333333333333" y="44" text-anchor="middle">p3</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="558.667" y="16" width="91.6667" height="46" rx="6"/>
+<text class="dg-tiny" x="604.5000000000001" y="44" text-anchor="middle">p4</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="658.333" y="16" width="91.6667" height="46" rx="6"/>
+<text class="dg-tiny" x="704.1666666666667" y="44" text-anchor="middle">p5</text>
+<text class="dg-small" x="20" y="106" text-anchor="start">workers 1 a 6</text>
+<rect class="dg-ok" x="160" y="78" width="91.6667" height="46" rx="6"/>
+<text class="dg-tiny" x="205.83333333333334" y="106" text-anchor="middle">w1</text>
+<rect class="dg-ok" x="259.667" y="78" width="91.6667" height="46" rx="6"/>
+<text class="dg-tiny" x="305.5" y="106" text-anchor="middle">w2</text>
+<rect class="dg-ok" x="359.333" y="78" width="91.6667" height="46" rx="6"/>
+<text class="dg-tiny" x="405.1666666666667" y="106" text-anchor="middle">w3</text>
+<rect class="dg-ok" x="459" y="78" width="91.6667" height="46" rx="6"/>
+<text class="dg-tiny" x="504.8333333333333" y="106" text-anchor="middle">w4</text>
+<rect class="dg-ok" x="558.667" y="78" width="91.6667" height="46" rx="6"/>
+<text class="dg-tiny" x="604.5000000000001" y="106" text-anchor="middle">w5</text>
+<rect class="dg-ok" x="658.333" y="78" width="91.6667" height="46" rx="6"/>
+<text class="dg-tiny" x="704.1666666666667" y="106" text-anchor="middle">w6</text>
+<text class="dg-small" x="20" y="168" text-anchor="start">workers 7 y 8</text>
+<rect class="dg-warnbox" x="160" y="140" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="168" text-anchor="middle">w7 ocioso</text>
+<rect class="dg-warnbox" x="288" y="140" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="168" text-anchor="middle">w8 ocioso</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.17.</b> El paralelismo útil de un grupo es el número de particiones.</figcaption>
+</figure>
+<h3 id="comprueba-f8">Falla 8: volver a leer el log</h3>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 8: volver a leer el log</p>
+<p><b>Antes de provocarla:</b> Parte de una base limpia, como en las fallas anteriores, y pide una vez la tanda de 2027-01 como en el paso 8.</p><p><b>Provócala.</b> Con la tanda ya cobrada, reconstruye los reportes y después haz retroceder a la cobranza:<pre data-lang="bash"><code>bash scripts/reprocesar.sh
+sleep 10
+curl -s localhost:8080/api/informe
+
+source scripts/lib.sh
+docker compose stop worker
+kafka kafka-consumer-groups.sh --group cobranza --topic cobros --reset-offsets --to-earliest --execute
+docker compose start worker
+sleep 10
+curl -s localhost:8080/api/informe
+docker compose logs worker | grep -c DUPLICATE</code></pre>
+</p><p><b>Qué tiene que pasar.</b> Los reportes vuelven a 30 eventos de 2027-01 desde una tabla vacía. Al retroceder la cobranza, todos los mensajes llegan otra vez, se cuentan como <code>DUPLICATE</code> y los cobros siguen en 30. Con <code>--to-datetime 2027-01-01T00:00:00.000</code> se retrocede a un momento en lugar de al principio. <b>Por qué importa.</b> Reprocesar es la razón para usar un log. Solo es seguro si cada consumidor aguanta repetidos. No queda nada por deshacer.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="a18f18t a18f18d">
+<title id="a18f18t">Reconstruir una proyección</title>
+<desc id="a18f18d">Detener, mover el offset, borrar tabla y marcas, arrancar.</desc>
+<defs><marker id="a18f18a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">detener</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">sin miembros</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#a18f18a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">offset a 0</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">reset-offsets</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#a18f18a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">borrar</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">tabla y marcas</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#a18f18a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">arrancar</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">lee todo</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.18.</b> Las marcas se borran junto con la tabla: si quedan, el grupo cree que ya contó todo.</figcaption>
+</figure>
+<h3 id="comprueba-f9">Falla 9: la retención borra lo que no se leyó</h3>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 9: la retención borra lo que no se leyó</p>
+<p><b>Provócala.</b> En un topic aparte con 10&#8239;s de retención:<pre data-lang="bash"><code>bash scripts/retencion.sh</code></pre>
+</p><p><b>Qué tiene que pasar.</b> Antes, el offset más viejo es 0 y el final 100. Después, el más viejo ya no es 0: los primeros mensajes se borraron sin que ningún grupo los leyera. <b>Por qué importa.</b> Un grupo atrasado más que la retención pierde datos sin ningún error: su posición deja de existir y sigue desde donde diga <code>auto.offset.reset</code>. Por eso se alerta por lag en tiempo y no solo en cantidad. El topic <code>retencion</code> no molesta a los demás.</p>
+</aside>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 140" role="img" aria-labelledby="a18f19t a18f19d">
+<title id="a18f19t">Retención</title>
+<desc id="a18f19d">Los segmentos viejos se borran y el principio del log avanza.</desc>
+<defs><marker id="a18f19a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-small" x="20" y="44" text-anchor="start">antes</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="160" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="36" text-anchor="middle">segmento 1</text>
+<text class="dg-tiny dg-mono" x="220.0" y="52" text-anchor="middle">0 a 99</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="288" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="36" text-anchor="middle">activo</text>
+<text class="dg-tiny dg-mono" x="348.0" y="52" text-anchor="middle">100…</text>
+<text class="dg-small" x="20" y="106" text-anchor="start">después</text>
+<rect class="dg-bad" x="160" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="106" text-anchor="middle">borrado</text>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="288" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="98" text-anchor="middle">activo</text>
+<text class="dg-tiny dg-mono" x="348.0" y="114" text-anchor="middle">100…</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.19.</b> Kafka borra segmentos enteros, nunca el segmento activo.</figcaption>
+</figure>
+<h2 id="hilos">La versión con hilos</h2>
+<p>En la versión tradicional, cada worker procesa un mensaje por vez: si cada cobro espera 1&#8239;s al banco, 30 cobros tardan 30&#8239;s aunque la CPU no haga nada. Se puede escalar el grupo hasta 6 workers. Más allá, o dentro de cada uno, hace falta paralelismo en la partición, y ahí se rompen dos cosas: el orden por cliente y el significado del offset.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 264" role="img" aria-labelledby="a18f20t a18f20d">
+<title id="a18f20t">Carriles por cliente dentro de un lote</title>
+<desc id="a18f20d">Un lote de seis mensajes de tres clientes se reparte en tres carriles. Cada carril va en orden; los carriles van a la vez; el offset se confirma al final.</desc>
+<defs><marker id="a18f20a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-small" x="20" y="44" text-anchor="start">carril cus-03</text>
+<rect class="dg-layer" style="--c: var(--l-service)" x="160" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="44" text-anchor="middle">1. precio v1</text>
+<rect class="dg-layer" style="--c: var(--l-service)" x="288" y="16" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="44" text-anchor="middle">2. cobro v2</text>
+<text class="dg-small" x="20" y="106" text-anchor="start">carril cus-07</text>
+<rect class="dg-layer" style="--c: var(--l-service)" x="160" y="78" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="106" text-anchor="middle">1. cobro v1</text>
+<text class="dg-small" x="20" y="168" text-anchor="start">carril cus-02</text>
+<rect class="dg-layer" style="--c: var(--l-service)" x="160" y="140" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="168" text-anchor="middle">1. cobro v1</text>
+<rect class="dg-layer" style="--c: var(--l-service)" x="288" y="140" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="348.0" y="168" text-anchor="middle">2. precio v2</text>
+<rect class="dg-layer" style="--c: var(--l-service)" x="416" y="140" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="476.0" y="168" text-anchor="middle">3. cobro v3</text>
+<text class="dg-small" x="20" y="230" text-anchor="start">al final</text>
+<rect class="dg-ok" x="160" y="202" width="120" height="46" rx="6"/>
+<text class="dg-tiny" x="220.0" y="230" text-anchor="middle">commit del lote</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.20.</b> El carril conserva el orden; el commit al final conserva el offset.</figcaption>
+</figure>
+<p>Confirmar un offset dice "todo lo anterior está hecho". Si el hilo del offset 9 termina antes que el del 5 y confirmas el 10, una caída pierde el 5. La salida simple es esperar a todos y confirmar el lote. El precio: el carril más lento retiene a los demás, y una caída repite hasta un lote entero en lugar de un mensaje. La tabla de procesados absorbe esa repetición.</p>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/worker/KeyedExecutor.java"><code>package lab.cobros.worker;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
+import java.util.function.Consumer;
+import java.util.function.Function;
+
+/**
+ * Un carril por clave: dentro del carril, en orden; entre carriles, en paralelo, con un tope.
+ * runAll vuelve cuando terminaron todos, así que después se puede confirmar el lote entero.
+ */
+public class KeyedExecutor implements AutoCloseable {
+
+    private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
+    private final Semaphore permits;
+
+    public KeyedExecutor(int maxConcurrent) {
+        this.permits = new Semaphore(maxConcurrent);
+    }
+
+    public &lt;T&gt; void runAll(List&lt;T&gt; items, Function&lt;T, String&gt; key, Consumer&lt;T&gt; task) {
+        Map&lt;String, List&lt;T&gt;&gt; lanes = new LinkedHashMap&lt;&gt;();
+        for (T item : items) {
+            lanes.computeIfAbsent(key.apply(item), k -&gt; new ArrayList&lt;&gt;()).add(item);
+        }
+        List&lt;Future&lt;?&gt;&gt; running = new ArrayList&lt;&gt;();
+        for (List&lt;T&gt; lane : lanes.values()) {
+            running.add(threads.submit(() -&gt; run(lane, task)));
+        }
+        RuntimeException failed = null;
+        for (Future&lt;?&gt; future : running) {
+            try {
+                future.get();   // se esperan todos, aunque uno ya haya fallado
+            } catch (ExecutionException e) {
+                failed = new IllegalStateException("falló un carril", e.getCause());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrumpido", e);
+            }
+        }
+        if (failed != null) {
+            throw failed;
+        }
+    }
+
+    private &lt;T&gt; void run(List&lt;T&gt; lane, Consumer&lt;T&gt; task) {
+        for (T item : lane) {
+            permits.acquireUninterruptibly();
+            try {
+                task.accept(item);
+            } finally {
+                permits.release();
+            }
+        }
+    }
+
+    @Override
+    public void close() {
+        threads.close();
+    }
+}</code></pre>
+<p>Un <code>Semaphore</code> pone el tope: hilos virtuales hay de sobra, conexiones a la base no. El <code>get()</code> de cada carril se espera aunque otro haya fallado, para que ningún hilo siga escribiendo cuando el lote ya se está reintentando.</p>
+<pre data-lang="java" data-file="src/main/java/lab/cobros/worker/ParallelListener.java"><code>package lab.cobros.worker;
+
+import java.util.List;
+import java.util.Objects;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
+import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.kafka.support.Acknowledgment;
+import org.springframework.stereotype.Component;
+
+import lab.cobros.CobrosProps;
+import lab.cobros.Topics;
+
+/** Recibe el lote de un poll, reparte por cliente y confirma cuando terminaron todos. */
+@Component
+@Profile("worker")
+@ConditionalOnProperty(name = "cobros.parallel", havingValue = "true")
+class ParallelListener {
+
+    private final RecordHandler handler;
+    private final KeyedExecutor executor;
+
+    ParallelListener(RecordHandler handler, CobrosProps props) {
+        this.handler = handler;
+        this.executor = new KeyedExecutor(props.concurrency());
+    }
+
+    @KafkaListener(id = "cobranza", topics = Topics.CHARGES, batch = "true")
+    void on(List&lt;ConsumerRecord&lt;String, String&gt;&gt; records, Acknowledgment ack) {
+        executor.runAll(records, record -&gt; Objects.toString(record.key()), handler::handle);
+        ack.acknowledge();
+    }
+}</code></pre>
+<h3 id="hilos-fallas">Las fallas de concurrencia, en JUnit</h3>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Falla</th><th>Cómo se fuerza</th><th>Prueba</th></tr></thead>
+<tbody>
+<tr><td>Un hilo por mensaje desordena</td><td><code>CountDownLatch</code>: el primero espera al segundo.</td><td><code>unHiloPorMensajeRompeElOrden</code></td></tr>
+<tr><td>Los carriles conservan el orden</td><td>200 mensajes de 5 clientes.</td><td><code>conCarrilesElOrdenDeCadaClaveSeConserva</code></td></tr>
+<tr><td>Claves distintas van de verdad a la vez</td><td><code>CyclicBarrier</code> de 2: si no coinciden, vence.</td><td><code>clavesDistintasCorrenALaVez</code></td></tr>
+<tr><td>Más tareas que conexiones</td><td>Contador con máximo, tope 4.</td><td><code>nuncaHayMasTareasQueElTope</code></td></tr>
+<tr><td>Un carril falla y se confirma igual</td><td>El primero de la clave <code>a</code> lanza.</td><td><code>siUnCarrilFallaLosDemasTerminanYSeAvisa</code></td></tr>
+<tr><td>Dos procesos con el mismo evento</td><td>Dos hilos y un latch contra PostgreSQL.</td><td><code>elMismoEventoEnDosHilosALaVezSeAplicaUnaVez</code></td></tr>
+</tbody>
+</table>
+</div>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 240" role="img" aria-labelledby="a18f21t a18f21d">
+<title id="a18f21t">Un hilo por mensaje</title>
+<desc id="a18f21d">El cobro termina antes que el cambio de precio del mismo cliente.</desc>
+<defs><marker id="a18f21-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker><marker id="a18f21-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--link)"/></marker><marker id="a18f21-f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--fail)"/></marker><marker id="a18f21-q" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--l-queue)"/></marker></defs>
+<rect class="dg-box" x="8.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="70.0" y="29" text-anchor="middle" style="font-size:13.5px">listener</text>
+<path class="dg-frame" d="M70.0 40 V230"/>
+<rect class="dg-box" x="323.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="385.0" y="29" text-anchor="middle" style="font-size:13.5px">hilo 1</text>
+<path class="dg-frame" d="M385.0 40 V230"/>
+<rect class="dg-box" x="638.0" y="8" width="124" height="32" rx="4"/>
+<text class="dg-label" x="700.0" y="29" text-anchor="middle" style="font-size:13.5px">hilo 2</text>
+<path class="dg-frame" d="M700.0 40 V230"/>
+<path class="dg-edge" d="M73.0 72 L380.0 72" marker-end="url(#a18f21-a)"/>
+<rect x="191.8" y="55" width="71.4" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="66" text-anchor="middle">precio v1</text>
+<path class="dg-edge" d="M73.0 106 L695.0 106" marker-end="url(#a18f21-a)"/>
+<rect x="352.6" y="89" width="64.8" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="100" text-anchor="middle">cobro v2</text>
+<path class="dg-edge" style="stroke:var(--fail)" d="M697.0 140 L75.0 140" marker-end="url(#a18f21-f)"/>
+<rect x="349.3" y="123" width="71.4" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="385.0" y="134" text-anchor="middle">cobró 990</text>
+<path class="dg-edge dg-res" style="stroke-dasharray:5 3" d="M382.0 174 L75.0 174" marker-end="url(#a18f21-r)"/>
+<rect x="185.2" y="157" width="84.6" height="15" fill="var(--paper)" opacity="0.85"/>
+<text class="dg-tiny" x="227.5" y="168" text-anchor="middle">precio 1990</text>
+</svg>
+</div>
+<figcaption><b>Figura A18.21.</b> La primera prueba fuerza este orden con un latch: sin él, pasaría algunas veces y otras no.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/test/java/lab/cobros/KeyedExecutorTest.java"><code>package lab.cobros;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.List;
+import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import lab.cobros.worker.KeyedExecutor;
+
+/** Sin Kafka ni base: solo hilos. Cada prueba fuerza el orden con latches en lugar de esperar suerte. */
+@Timeout(20)
+class KeyedExecutorTest {
+
+    private record Msg(String key, int seq) {
+    }
+
+    /** La falla: un hilo por mensaje. El segundo del mismo cliente termina antes que el primero. */
+    @Test
+    void unHiloPorMensajeRompeElOrden() throws Exception {
+        List&lt;Integer&gt; applied = new CopyOnWriteArrayList&lt;&gt;();
+        CountDownLatch secondDone = new CountDownLatch(1);
+        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            pool.submit(() -&gt; {
+                await(secondDone);
+                applied.add(1);
+            });
+            pool.submit(() -&gt; {
+                applied.add(2);
+                secondDone.countDown();
+            });
+        }
+        assertThat(applied).containsExactly(2, 1);
+    }
+
+    @Test
+    void conCarrilesElOrdenDeCadaClaveSeConserva() {
+        List&lt;Msg&gt; batch = IntStream.range(0, 200).mapToObj(i -&gt; new Msg("cus-" + i % 5, i)).toList();
+        List&lt;Msg&gt; applied = new CopyOnWriteArrayList&lt;&gt;();
+        try (KeyedExecutor executor = new KeyedExecutor(8)) {
+            executor.runAll(batch, Msg::key, applied::add);
+        }
+        for (int k = 0; k &lt; 5; k++) {
+            String key = "cus-" + k;
+            assertThat(applied.stream().filter(m -&gt; m.key().equals(key)).map(Msg::seq).toList()).isSorted();
+        }
+        assertThat(applied).hasSize(200);
+    }
+
+    /** Si las dos claves no corrieran a la vez, la barrera vencería. */
+    @Test
+    void clavesDistintasCorrenALaVez() {
+        CyclicBarrier together = new CyclicBarrier(2);
+        try (KeyedExecutor executor = new KeyedExecutor(2)) {
+            executor.runAll(List.of(new Msg("a", 1), new Msg("b", 1)), Msg::key, m -&gt; meet(together));
+        }
+    }
+
+    @Test
+    void nuncaHayMasTareasQueElTope() {
+        AtomicInteger now = new AtomicInteger();
+        AtomicInteger max = new AtomicInteger();
+        List&lt;Msg&gt; batch = IntStream.range(0, 40).mapToObj(i -&gt; new Msg("cus-" + i, i)).toList();
+        try (KeyedExecutor executor = new KeyedExecutor(4)) {
+            executor.runAll(batch, Msg::key, m -&gt; {
+                max.accumulateAndGet(now.incrementAndGet(), Math::max);
+                sleep(10);
+                now.decrementAndGet();
+            });
+        }
+        assertThat(max.get()).isLessThanOrEqualTo(4);
+    }
+
+    /** Un carril que falla no corta a los demás, y el que llama se entera: no confirma el lote. */
+    @Test
+    void siUnCarrilFallaLosDemasTerminanYSeAvisa() {
+        List&lt;Msg&gt; applied = new CopyOnWriteArrayList&lt;&gt;();
+        List&lt;Msg&gt; batch = List.of(new Msg("a", 1), new Msg("a", 2), new Msg("b", 1), new Msg("b", 2));
+        try (KeyedExecutor executor = new KeyedExecutor(2)) {
+            assertThatThrownBy(() -&gt; executor.runAll(batch, Msg::key, m -&gt; {
+                if (m.equals(new Msg("a", 1))) {
+                    throw new IllegalStateException("sin base");
+                }
+                applied.add(m);
+            })).hasRootCauseMessage("sin base");
+        }
+        assertThat(applied).containsExactly(new Msg("b", 1), new Msg("b", 2));
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertThat(latch.await(5, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void meet(CyclicBarrier barrier) {
+        try {
+            barrier.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException | BrokenBarrierException | TimeoutException e) {
+            throw new AssertionError("las dos claves no corrieron a la vez", e);
+        }
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+    }
+}</code></pre>
+<p>Ahora con el compose. Cuenta antes de correr: 30 cobros de 1&#8239;s, de a 8 a la vez, no pueden bajar de 4&#8239;s (30 entre 8, hacia arriba), y con lotes de hasta 10 mensajes serán algo más.</p>
+<pre data-lang="bash"><code>docker compose down -v
+PARALLEL=true PROCESS_MS=1000 docker compose up -d
+curl -s -X POST localhost:8080/api/cobros -H 'Content-Type: application/json' -d '{"periodo":"2027-01"}'
+bash scripts/grupo.sh</code></pre>
+<p>El lag tiene que llegar a 0 mucho antes que los 30&#8239;s de la versión secuencial. Anota tu tiempo. Si subes <code>MAX_POLL_RECORDS</code>, el lote tiene que seguir terminando dentro de <code>max.poll.interval.ms</code>.</p>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th></th><th>Secuencial</th><th>Con carriles</th></tr></thead>
+<tbody>
+<tr><td>Mensajes a la vez por worker</td><td>1</td><td>hasta <code>CONCURRENCY</code> (8)</td></tr>
+<tr><td>Orden por cliente</td><td>el de la partición</td><td>el de la partición, por carril</td></tr>
+<tr><td>Cuándo confirma</td><td>después de cada mensaje</td><td>después del lote</td></tr>
+<tr><td>Repetidos tras una caída</td><td>como mucho 1 por worker</td><td>hasta un lote (<code>MAX_POLL_RECORDS</code>)</td></tr>
+<tr><td>Conexiones a la base</td><td>1 por listener</td><td>hasta 8, de un pool de 10</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="repositorio">Tu repositorio</h2>
+<div class="pj-repo" data-repo="a18">
+<p class="pj-repo-head">Marca lo que comprobaste:</p>
+<ul class="pj-checks">
+<li data-check="verify">Las diez pruebas pasan con <code>./mvnw verify</code>.</li>
+<li data-check="doble">Con dos tandas contaste 30 cobros con dedupe y 60 sin él.</li>
+<li data-check="caida">Mataste al worker entre el cobro y el offset y encontraste el único repetido.</li>
+<li data-check="veneno">Un mensaje envenenado detuvo una partición, y con la DLQ dejó de hacerlo.</li>
+<li data-check="dlq">Mandaste un cobro a la DLQ, arreglaste la causa y lo reinyectaste.</li>
+<li data-check="orden">Viste el cobro con el precio viejo y lo evitaste con la guardia de versiones.</li>
+<li data-check="rebalanceo">Provocaste un rebalanceo a mitad de un cobro y se aplicó una sola vez.</li>
+<li data-check="lag">Mediste el lag con 1 y 3 workers y viste dos workers sin partición.</li>
+<li data-check="reproceso">Volviste atrás un grupo, y la retención te borró mensajes en el topic de prueba.</li>
+<li data-check="hilos">Comparaste el tiempo de la tanda secuencial con el de los carriles.</li>
+</ul>
+</div>
+<h2 id="conectar">Cómo conectar</h2>
+<ul class="pj-connect">
+<li>
+<p class="pj-connect-title"><a href="a09-colas.html">A09. Colas y pub/sub</a></p>
+<p>Reemplaza el relay de A09 para que publique su <a href="../glosario.html#t-outbox">outbox</a> en un topic en lugar de un stream de Redis: desaparece el hueco del paso 2 entre el número y el envío. Los conceptos son los de <a href="../modules/m07-mensajeria.html#outbox">M07</a>.</p>
+</li>
+<li>
+<p class="pj-connect-title"><a href="a15-pagos.html">A15. Idempotencia de punta a punta</a></p>
+<p>Cambia el cobro simulado por la pasarela en modo de prueba, con el <code>eventId</code> como <code>Idempotency-Key</code>: es la marca que la base no puede poner. Ver <a href="../glosario.html#t-idempotencia">idempotencia</a>.</p>
+</li>
+<li>
+<p class="pj-connect-title"><a href="a14-observabilidad.html">A14. Observabilidad</a></p>
+<p>Lleva el lag de cada grupo y la cantidad de mensajes en la DLQ a Prometheus, y alerta por los dos (<a href="../modules/m07-mensajeria.html#fallos">M07</a>).</p>
+</li>
+</ul>
+
+    </article>
+
+    <nav class="pager content" data-project-pager aria-label="Proyecto anterior y siguiente"></nav>
+  </main>
+
+  <aside class="toc" data-toc-host aria-label="En esta página"></aside>
+</div>
+
+<script src="../assets/js/core/sd.js"></script>
+<script src="../assets/js/data/course.data.js"></script>
+<script src="../assets/js/data/glossary.data.js"></script>
+<script src="../assets/js/data/projects.data.js"></script>
+<script src="../assets/js/data/projects/a18.data.js"></script>
+<script src="../assets/js/core/progress.js"></script>
+<script src="../assets/js/core/nav.js"></script>
+<script src="../assets/js/core/glossary.js"></script>
+<script src="../assets/js/core/quiz.js"></script>
+<script src="../assets/js/core/exercise.js"></script>
+<script src="../assets/js/pages/project-state.js"></script>
+<script src="../assets/js/pages/project-guide.js"></script>
+</body>
+</html>

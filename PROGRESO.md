@@ -9,6 +9,23 @@
 
 **Pedido vigente (2026-12-28):** escribir en paralelo las 18 guías que faltan (ML05–ML09, A16–A26, C1 y C2), con un agente por guía y un PR por guía que el líder revisa y fusiona. El encargo común, las oleadas y el estado de cada guía están en `PLAN_GUIAS_RESTANTES.md`. Reemplaza el orden y la regla de commits del pedido del 2026-11-26.
 
+- **ML05 publicada (2026-12-28):** `proyectos/ml05-ranker.html`, con sus decisiones en `data/projects/ml05.data.js` y su código en `borradores/ml05src/`. Sin compilar ni ejecutar.
+- **A16 publicada (2026-12-28):** `proyectos/a16-busqueda.html`, con sus decisiones en `data/projects/a16.data.js` y su código en `borradores/a16src/`. Sin compilar ni ejecutar.
+- **A17 publicada (2026-12-28):** `proyectos/a17-cercania.html`, con sus decisiones en `data/projects/a17.data.js` y su código en `borradores/a17src/`. Sin compilar ni ejecutar.
+- **A18 publicada (2026-12-28):** `proyectos/a18-kafka.html`, con sus decisiones en `data/projects/a18.data.js` y su código en `borradores/a18src/`. Sin compilar ni ejecutar.
+- **A19 publicada (2026-12-28):** `proyectos/a19-gitops.html`, con sus decisiones en `data/projects/a19.data.js` y su código en `borradores/a19src/`. Sin compilar ni ejecutar.
+- **A20 publicada (2026-12-28):** `proyectos/a20-inferencia-cpu.html`, con sus decisiones en `data/projects/a20.data.js` y su código en `borradores/a20src/`. Sin compilar ni ejecutar.
+- **A21 publicada (2026-12-28):** `proyectos/a21-chat.html`, con sus decisiones en `data/projects/a21.data.js` y su código en `borradores/a21src/`. Sin compilar ni ejecutar.
+- **ML06 publicada (2026-12-28):** `proyectos/ml06-neo4j.html`, con sus decisiones en `data/projects/ml06.data.js` y su código en `borradores/ml06src/`. Sin compilar ni ejecutar.
+- **ML07 publicada (2026-12-28):** `proyectos/ml07-bandits.html`, con sus decisiones en `data/projects/ml07.data.js` y su código en `borradores/ml07src/`. Sin compilar ni ejecutar.
+- **A22 publicada (2026-12-28):** `proyectos/a22-cuotas.html`, con sus decisiones en `data/projects/a22.data.js` y su código en `borradores/a22src/`. Sin compilar ni ejecutar.
+- **A23 publicada (2026-12-28):** `proyectos/a23-whatsapp.html`, con sus decisiones en `data/projects/a23.data.js` y su código en `borradores/a23src/`. Sin compilar ni ejecutar.
+- **ML08 publicada (2026-12-28):** `proyectos/ml08-ab.html`, con sus decisiones en `data/projects/ml08.data.js` y su código en `borradores/ml08src/`. Sin compilar ni ejecutar.
+- **A24 publicada (2026-12-28):** `proyectos/a24-twitter.html`, con sus decisiones en `data/projects/a24.data.js` y su código en `borradores/a24src/`. Sin compilar ni ejecutar.
+- **A25 publicada (2026-12-28):** `proyectos/a25-docs.html`, con sus decisiones en `data/projects/a25.data.js` y su código en `borradores/a25src/`. Sin compilar ni ejecutar.
+- **A26 publicada (2026-12-28):** `proyectos/a26-cdn.html`, con sus decisiones en `data/projects/a26.data.js` y su código en `borradores/a26src/`. Sin compilar ni ejecutar.
+- **C1 publicada (2026-12-29):** `proyectos/c1-pagos.html`, con sus decisiones en `data/projects/c1.data.js` y su código en `borradores/c1src/`. Sin compilar ni ejecutar.
+
 **Pedido anterior (2026-11-26):** "implementa todos los laboratorios que hacen falta por implementar", con commits granulares por guía que escribe el usuario. Claude lidera y revisa; Sonnet escribe, Haiku explora. Orden: IA06–IA08, ML02–ML05, A16–A26, C1, C2; ML06–ML09 esperan sus módulos (M47+).
 
 - **Checkpoint G publicado (2026-11-28).** `modules/checkpoint-g.html`, generado con `borradores/g/cpg.py` a partir de la estructura de `checkpoint-e.html`, y `quizzes/cpg.data.js` con 20 preguntas: cuatro por cada par de módulos (M54–M55, M56–M57, M58–M59, M60–M61) y cuatro que cruzan la parte. quiz-bias: más larga 4/19 y más corta 3/19. El diseño es el programa del primer año de Flotilla, una startup de 40 personas con un SaaS de flotas en Kubernetes (figura G.1), con la solución en `details.solution`: diez amenazas, el pipeline, la cadena y el clúster, las vulnerabilidades, diez detecciones con su técnica de ATT&CK, la respuesta, el plan por trimestres (figura G.2) y 1 920 horas repartidas con los supuestos a la vista. Revisado con test-page (0 errores, 0 términos faltantes, sin desborde a 390 px) y links (0 problemas). La Parte VII está completa.

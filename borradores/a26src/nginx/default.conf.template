@@ -1,0 +1,50 @@
+# La CDN casera: un proxy inverso con caché delante del origen.
+proxy_cache_path /var/cache/nginx/fotos levels=1:2 keys_zone=fotos:10m
+                 max_size=200m inactive=7d use_temp_path=off;
+
+upstream origen {
+    server origen:8080;
+    keepalive 32;
+}
+
+# 1 si la ruta es de un usuario concreto y no se puede compartir.
+map $uri $es_privado {
+    default      0;
+    ~^/privado/  1;
+}
+
+# 1 si quien pide trae el token de purga: Nginx salta la copia y la reemplaza.
+map $http_x_purgar $refrescar {
+    default         0;
+    "${LAB_TOKEN}"  1;
+}
+
+server {
+    listen 80;
+    server_tokens off;
+
+    location = /salud {
+        access_log off;
+        return 200 "ok";
+    }
+
+    # La administración del origen no se expone por la CDN.
+    location /admin/ {
+        return 404;
+    }
+
+    location / {
+        proxy_pass http://origen;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 10s;
+
+        proxy_cache fotos;
+        include /etc/nginx/lab/modo.conf;
+
+        # Solo para mirar: HIT, MISS, EXPIRED, STALE, UPDATING, REVALIDATED o BYPASS.
+        add_header X-Cache-Status $upstream_cache_status always;
+    }
+}
