@@ -132,7 +132,7 @@ SD.data.projects = {
           excuse: 'Un chat propio con un modelo chico.',
           learn: 'Conversaciones y mensajes en PostgreSQL, SSE de punta a punta a través de Spring Cloud Gateway y Nginx sin buffering, cancelar la generación cuando el cliente se va, una ventana deslizante con resumen para el contexto, y títulos generados en segundo plano.',
           stack: ['Ollama', 'Spring AI', 'PostgreSQL + PgBouncer', 'Spring Cloud Gateway', 'Nginx'] },
-        { id: 'a22', num: 'A22', title: 'Cuotas, cola y router', tier: 'core', status: 'proposed', repo: '', mods: ['m18', 'm19', 'm20'], front: true,
+        { id: 'a22', num: 'A22', title: 'Cuotas, cola y router', tier: 'core', status: 'ready', href: 'proyectos/a22-cuotas.html', repo: '', repoName: 'a22-cuotas', mods: ['m18', 'm19', 'm20'], front: true,
           excuse: 'Diez personas comparten la misma CPU.',
           learn: 'Cuotas por tokens que se reservan y se reconcilian en Redis con Lua, una generación a la vez con una cola que muestra tu posición, 429 con Retry-After, y un router entre un modelo chico y uno mediano según el largo del prompt.',
           stack: ['Ollama', 'Redis', 'Spring Cloud Gateway', 'Prometheus'] }
