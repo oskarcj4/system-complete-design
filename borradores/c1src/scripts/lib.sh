@@ -3,7 +3,9 @@ API="${API:-http://localhost:8080}"
 CLAVE="${CLAVE:-tk_demo_norte}"
 
 nueva_clave() {
-  cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen
+  # Un UUID v4 con $RANDOM: Git Bash no trae uuidgen. Alcanza para un laboratorio, no para un secreto.
+  printf '%04x%04x-%04x-4%03x-%04x-%04x%04x%04x\n' $RANDOM $RANDOM $RANDOM $((RANDOM % 4096)) \
+    $((RANDOM % 16384 + 32768)) $RANDOM $RANDOM $RANDOM
 }
 
 # pagar <Idempotency-Key> <centavos> [payment_method]: imprime status, headers y body.
