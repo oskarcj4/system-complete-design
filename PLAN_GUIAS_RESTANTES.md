@@ -14,7 +14,7 @@ El orden de la fila es el orden de merge. Las oleadas solo ordenan los merges.
 | 1 | A16 | `feat/guia-a16-busqueda` | A15, A28 | Publicada el 2026-12-28 |
 | 1 | A17 | `feat/guia-a17-cercania` | A09 | Publicada el 2026-12-28 |
 | 2 | A18 | `feat/guia-a18-kafka` | A09 | Publicada el 2026-12-28 |
-| 2 | A19 | `feat/guia-a19-gitops` | A07 | Pendiente |
+| 2 | A19 | `feat/guia-a19-gitops` | A07 | Publicada el 2026-12-28 |
 | 2 | A20 | `feat/guia-a20-inferencia-cpu` | A14 | Pendiente |
 | 3 | A21 | `feat/guia-a21-chat` | A14 | Pendiente |
 | 3 | ML06 | `feat/guia-ml06-neo4j` | ML04 | Pendiente |

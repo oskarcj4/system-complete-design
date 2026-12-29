@@ -114,7 +114,7 @@ SD.data.projects = {
           excuse: 'Los cobros mensuales de un servicio de suscripción, sobre un log.',
           learn: 'Particiones y orden por clave, consumer groups y rebalanceo, lag, retención y reprocesar desde un offset, el productor idempotente, reintentos con backoff en topics de reintento, una DLQ para los mensajes que no se pueden procesar y cómo reinyectarlos, y un consumidor idempotente con una tabla de procesados.',
           stack: ['Kafka (KRaft)', 'Spring for Apache Kafka', 'PostgreSQL + PgBouncer'] },
-        { id: 'a19', num: 'A19', title: 'Del commit al clúster', tier: 'core', status: 'proposed', repo: '', mods: [], front: false,
+        { id: 'a19', num: 'A19', title: 'Del commit al clúster', tier: 'core', status: 'ready', href: 'proyectos/a19-gitops.html', repo: '', repoName: 'a19-gitops', mods: [], front: false,
           excuse: 'Que cada push llegue solo al clúster.',
           learn: 'GitHub Actions con pruebas en Testcontainers, una imagen por capas publicada en GHCR, escaneo con Trivy, y despliegue GitOps con Argo CD dentro de un clúster k3s local, sin abrirlo a internet.',
           stack: ['GitHub Actions', 'GHCR', 'Trivy', 'Argo CD', 'k3s'] }
