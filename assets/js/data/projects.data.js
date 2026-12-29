@@ -142,7 +142,7 @@ SD.data.projects = {
       id: 'casos', label: 'Parte III', title: 'Casos de estudio, en chico', line: '--line-p3',
       intro: 'Versiones reducidas de los casos del curso. Son ampliaciones: se escriben después de los sistemas completos, si quieres más.',
       items: [
-        { id: 'a23', num: 'A23', title: 'Mini WhatsApp', tier: 'extra', status: 'proposed', repo: '', mods: ['m29'], front: true,
+        { id: 'a23', num: 'A23', title: 'Mini WhatsApp', tier: 'extra', status: 'ready', href: 'proyectos/a23-whatsapp.html', repo: '', repoName: 'a23-whatsapp', mods: ['m29'], front: true,
           excuse: 'Un chat entre amigos con confirmaciones de entrega.',
           learn: 'WebSocket en varios pods, un registro de sesiones en Redis para saber en qué pod está cada persona, buzón para quien no está conectado, confirmaciones de enviado, entregado y leído, presencia con TTL y la tormenta de reconexión al reiniciar un pod.',
           stack: ['Spring WebSocket', 'Redis', 'PostgreSQL + PgBouncer', 'k3s'] },
