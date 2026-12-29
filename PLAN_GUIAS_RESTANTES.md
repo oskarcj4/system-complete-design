@@ -157,12 +157,20 @@ nombra otra de esta lista que va antes, lo hace en texto plano y lo avisa: el l�
 
 ## 5. Traspaso del 2026-12-28
 
-Trabajan 9 agentes como máximo. El límite de 5 horas cortó dos lanzamientos; el segundo se reinicia a las 16:20 (Guatemala).
+Las 18 guías están escritas y revisadas por el líder, cada una con commit local en su rama. No hay agentes en marcha.
 
-- **Revisadas, esperan su turno de merge:** A18 y ML07.
-- **Con página y commits, falta la revisión del líder:** ML05, A16, A17, A19, A21 y ML06. ML05, A16, A17, A19 y A21 no entregaron informe: el líder repite todas las pruebas.
-- **ML06, defecto por corregir:** `servicio.real()` fija `date.today()` al crear `RedisReglas`, y `api.py` lo guarda con `lru_cache`. Si la API sigue viva al día siguiente, el cupo diario no se renueva. El día tiene que calcularse en cada `reservar`.
-- **Con agente asignado, por reanudar tras el reinicio:** A20 (página hecha, corrección a medias), A22 (código a medias), A23, ML08, A24, A25, A26, C1 y C2.
-- **En pausa:** ML09, que entra cuando se libere un lugar.
-- **Respaldo:** transcripts de los 18 primeros agentes y versiones consultadas, en `~/.claude/projects/C--Users-oskar-Desktop-ia-system-desing/respaldo-guias-2026-12-28/`. Si `SendMessage` a `guia-<id>` no lo alcanza (pasa al reiniciar la sesión), se lanza otro agente sobre el mismo worktree.
 - **Bloqueado por el usuario:** `gh auth login`. Nada se ha subido a GitHub.
+- **Orden de los PR:** primero `chore/preparar-lote-guias`; después ML05, A16, A17, A18, A19, A20, A21, ML06, ML07, A22, A23, ML08, A24, A25, A26, C1, C2 y ML09.
+- **Pruebas:** la comprobación estática de los compose pasa sin fallas en las 18 ramas. Las de la página se repiten sobre cada rama integrada (sección 4).
+- **Sin verificar:** el código de las guías no se compiló ni se ejecutó (regla del proyecto). No se leyeron línea por línea los pasos 1 a 8 de ML05 ni el final de A20. El modo oscuro no se miró en ML05, ML07 y A22.
+- **Respaldo:** transcripts y temporales de los agentes, en `~/.claude/projects/C--Users-oskar-Desktop-ia-system-desing/respaldo-guias-2026-12-28/`.
+
+Al publicar, además de lo habitual:
+
+- `repoName`: `c1-pasarela` para C1 y `a17-cerca` para A17, por confirmar en `projects.data.js`; las demás usan el nombre del archivo.
+- C2 nombra A17 y A18 en texto plano: convertirlas en enlaces.
+- ML07 nombra ML08 como "(planeada)": ajustarlo al publicar ML08. Su `learn` empieza con "Próximamente": cambiarlo.
+- ML06: enlazarla desde M48, sección 48.8.
+- A18 pide términos de glosario: partición, rebalanceo, KRaft, productor idempotente y retención.
+- Varias guías A y C mencionan la guía AH "Hilos en Java", que no está publicada: va en texto plano, sin enlace.
+- La página de `proyectos/` es la fuente de verdad: algunos generadores de `borradores/g/` conservan texto anterior.
