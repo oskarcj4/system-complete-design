@@ -106,7 +106,7 @@ SD.data.projects = {
           excuse: 'Un buscador de recetas.',
           learn: 'Primero lo que alcanza con PostgreSQL (tsvector, GIN y pg_trgm); después Elasticsearch alimentado por un outbox, un analizador para español, autocompletado, ajuste de relevancia y reindexar sin cortes con alias.',
           stack: ['Elasticsearch', 'PostgreSQL + PgBouncer'] },
-        { id: 'a17', num: 'A17', title: 'Lo que está cerca', tier: 'core', status: 'proposed', repo: '', mods: ['m04', 'm05'], front: false,
+        { id: 'a17', num: 'A17', title: 'Lo que está cerca', tier: 'core', status: 'ready', href: 'proyectos/a17-cercania.html', repo: '', repoName: 'a17-cerca', mods: ['m04', 'm05'], front: false,
           excuse: 'Repartidores cerca de ti.',
           learn: 'PostGIS con geography e índice GiST, los k más cercanos con el operador <->, ST_DWithin para radios y geocercas con ST_Contains. Las posiciones que cambian cada pocos segundos van a Redis GEO; las que hay que guardar llegan a PostgreSQL en lotes.',
           stack: ['PostGIS', 'PgBouncer', 'Redis GEO'] },
