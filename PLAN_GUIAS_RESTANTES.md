@@ -26,8 +26,8 @@ El orden de la fila es el orden de merge. Las oleadas solo ordenan los merges.
 | 5 | A25 | `feat/guia-a25-docs` | A11 | Publicada el 2026-12-28 |
 | 5 | A26 | `feat/guia-a26-cdn` | A11 | Publicada el 2026-12-28 |
 | 6 | C1 | `feat/guia-c1-pagos` | A15, A28 | Publicada el 2026-12-29 |
-| 6 | C2 | `feat/guia-c2-pedidos` | A15, A28 | Pendiente |
-| 6 | ML09 | `feat/guia-ml09-feed` | ML04 | Pendiente |
+| 6 | C2 | `feat/guia-c2-pedidos` | A15, A28 | Publicada el 2026-12-29 |
+| 6 | ML09 | `feat/guia-ml09-feed` | ML04 | Publicada el 2026-12-29 |
 
 ## 2. Encargo común de cada agente
 
@@ -156,6 +156,8 @@ nombra otra de esta lista que va antes, lo hace en texto plano y lo avisa: el l�
 5. Push, PR a `main`, merge con el SHA revisado, y se comprueba el deploy antes de seguir con la siguiente.
 
 ## 5. Traspaso del 2026-12-28
+
+> **Lote cerrado el 2026-12-29:** las 18 guías están publicadas, una por PR, del #22 (ML05) al de ML09. Lo que sigue es el registro de cómo estaba el lote antes de publicar. Los pasos 1 a 8 de ML05 y el final de A20 se leyeron después, sin fallas.
 
 Las 18 guías están escritas y revisadas por el líder, cada una con commit local en su rama. No hay agentes en marcha.
 

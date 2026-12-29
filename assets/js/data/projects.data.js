@@ -177,7 +177,7 @@ SD.data.projects = {
       excuse: 'Una pasarela de pagos para tiendas, en chico.',
       learn: 'Cada pago como máquina de estados, un ledger de doble entrada que siempre suma cero, webhooks firmados con HMAC y reintentos, conciliación diaria, y lecturas desde réplicas sin romper leer lo que escribiste. Es el sistema que junta las bases de datos distribuidas con la idempotencia.',
       uses: ['a04', 'a07', 'a15', 'a18', 'a10', 'a13', 'a14', 'a19'] },
-    { id: 'c2', num: 'C2', title: 'Pedidos a domicilio', status: 'proposed', repo: '', mods: ['m04', 'm07', 'm29'],
+    { id: 'c2', num: 'C2', title: 'Pedidos a domicilio', status: 'ready', href: 'proyectos/c2-pedidos.html', repo: '', repoName: 'c2-pedidos', mods: ['m04', 'm07', 'm29'],
       excuse: 'Una app de comida para un barrio.',
       learn: 'Catálogo con búsqueda y caché, fotos con URLs firmadas, pago idempotente, asignar el repartidor libre más cercano sin asignarlo dos veces, seguimiento en vivo por WebSocket con Pub/Sub entre pods, y avisos por cola.',
       uses: ['a03', 'a11', 'a15', 'a16', 'a17', 'a09', 'a07', 'a14'] }
@@ -235,7 +235,7 @@ SD.data.projects = {
   mlTracks: [
     {
       id: 'ml', label: 'ML System Design', title: 'Sistemas de recomendación, construidos', line: '--line-p6',
-      intro: 'Una guía por idea de la Parte VI, en Python y con datos públicos: la línea base, dos algoritmos para recomendar productos, la recuperación vectorial, un ranker, amigos con un grafo, exploración, experimentos y un feed completo. Cada una se mide contra lo más popular. Publicadas ML00 a ML08; las demás, próximamente.',
+      intro: 'Una guía por idea de la Parte VI, en Python y con datos públicos: la línea base, dos algoritmos para recomendar productos, la recuperación vectorial, un ranker, amigos con un grafo, exploración, experimentos y un feed completo. Cada una se mide contra lo más popular. Publicadas ML00 a ML09: la serie está completa.',
       items: [
         { id: 'ml00', num: 'ML00', title: 'El laboratorio de recomendación', tier: 'core', status: 'ready', href: 'proyectos/ml00-laboratorio.html', repo: '', repoName: 'ml00-laboratorio', mods: ['m42', 'm43'], front: false,
           excuse: 'Antes del primer algoritmo, el lugar donde vas a medir todos.',
@@ -273,10 +273,10 @@ SD.data.projects = {
           excuse: '¿Lo lanzas? Antes, cuántos usuarios necesitas y qué dicen los logs.',
           learn: 'Potencia y tamaño de muestra, un A/B simulado con efecto novedad y SRM, CUPED, y la evaluación IPS y SNIPS con la propensión registrada del Open Bandit Dataset.',
           stack: ['Python 3.13', 'numpy', 'scipy', 'FastAPI'] },
-        { id: 'ml09', num: 'ML09', title: 'Un feed de punta a punta en 200 ms', tier: 'extra', status: 'proposed', repo: '', mods: ['m50', 'm52'], front: false,
+        { id: 'ml09', num: 'ML09', title: 'Un feed de punta a punta en 200 ms', tier: 'extra', status: 'ready', href: 'proyectos/ml09-feed.html', repo: '', repoName: 'ml09-feed', mods: ['m50', 'm52'], front: false,
           excuse: 'Todo junto, bajo carga y con piezas que se caen.',
-          learn: 'Próximamente. Eventos en Redpanda, features en Redis, candidatos de tres fuentes, filtros, ranker y re-ranking con un timeout por etapa, degradación a lo popular, traces con OpenTelemetry y carga con k6 contra el p99.',
-          stack: ['Redpanda', 'Redis', 'LightGBM', 'FastAPI', 'OpenTelemetry', 'k6'] }
+          learn: 'Eventos en Redpanda, features en Redis, candidatos de tres fuentes, filtros, ranker y re-ranking con un límite de tiempo por etapa, degradación a lo popular, traces con OpenTelemetry y carga con k6 contra el p99.',
+          stack: ['Python 3.13', 'Redpanda', 'Redis', 'LightGBM', 'FastAPI', 'OpenTelemetry', 'k6'] }
       ]
     }
   ],
