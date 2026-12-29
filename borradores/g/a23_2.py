@@ -63,7 +63,7 @@ add(table(['Situación', 'Intentos que llegan', 'Contra 150 por segundo'], [
 ]))
 add(fig(18, compare('f18', 'La forma de la carga', 'Sin jitter los intentos llegan en oleadas; con jitter llegan repartidos.',
     ['un pico de intentos', 'segundos en cero', 'otro pico, menor', 'más segundos en cero'],
-    ['intentos repartidos', 'en todos los segundos', 'bajo el cupo de admisión', 'sin oleadas'],
+    ['intentos repartidos', 'en todos los segundos', 'menos rechazos por segundo', 'sin oleadas'],
     '--sin-jitter (esperado)', 'con jitter (esperado)'),
     'Es el dibujo cualitativo. Los números de tu corrida salen de la columna intentos.'))
 add(fail(4, 'reiniciar con cientos de conexiones', 'En una terminal, <code>java scripts/Tormenta.java 900</code>; en otra, <code>bash scripts/falla-tormenta.sh</code>. Repite con <code>--sin-jitter</code>.',
@@ -90,7 +90,7 @@ add(fig(20, seq('f20', 'La prueba del cliente lento', 'La escritura no termina n
     [('t', 's', 'send x 1500', 'req'), ('s', 'k', 'sendMessage (colgado)', 'req'), ('note', 's', 'cola llena en 1000'), ('s', 'k', 'close', 'fail')]),
     'Con un timeout de 5 s: si send bloquea, la prueba falla en lugar de colgarse.'))
 add(src(T + 'SlowClientTest.java', 'java', 'hilos/SlowClientTest.java'))
-add(try_('mvn verify', 'Con los dos archivos cambiados y la prueba nueva, son 12 pruebas sin fallas.'))
+add(try_('mvn verify', 'Con los dos archivos cambiados y la prueba nueva, son 12 pruebas sin fallas. Para llevar esta versión al clúster, corre <code>bash scripts/desplegar.sh</code> y después <code>kubectl -n chat rollout restart deploy/chat</code>: el manifiesto no cambió, así que sin el reinicio los pods siguen con la imagen anterior.'))
 add(table(['', 'Lock por conexión', 'Hilo escritor por conexión'], [
     ['Quién espera a un cliente lento', 'Todo el que le escribe', 'Solo su hilo'],
     ['Orden de salida', 'El del que gana el lock', 'El de la cola'],

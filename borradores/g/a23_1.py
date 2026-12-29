@@ -31,7 +31,7 @@ add(fig(1, svg('f1', 770, 305, 'Arquitectura del chat en tres pods',
 add(table(['#', 'De y a', 'Protocolo y formato', 'Ejemplo', 'Qué pasa si se pierde'], [
     ['1', 'Cliente y pod', 'WebSocket con JSON, por Traefik', '<code>{"type":"send","id":…,"to":"beto"}</code>', 'El cliente reintenta con el mismo <code>id</code>.'],
     ['2', 'Pod y PostgreSQL', 'SQL por PgBouncer', '<code>INSERT INTO messages</code>', 'No hay primer tilde.'],
-    ['3', 'Pod y registro', 'Comandos de Redis', '<code>sess:beto = 7|chat-2</code>', 'Se avisa a nadie; el mensaje espera.'],
+    ['3', 'Pod y registro', 'Comandos de Redis', '<code>sess:beto = 7|chat-2</code>', 'No se avisa a nadie; el mensaje espera.'],
     ['4', 'Pod y pod', 'Redis Pub/Sub, canal <code>pod:chat-2</code>', '<code>{"kind":"wake","user":"beto"}</code>', 'Lo entrega el reenvío o la próxima conexión.'],
 ]))
 
