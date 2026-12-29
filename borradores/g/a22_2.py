@@ -31,7 +31,7 @@ walk('java', J + 'Router.java', rd(J + 'Router.java'), 'Estima la entrada, elige
 
 # 2
 paso('paso-redis', '2. Lo que vive en Redis')
-add('<p>No hay base de datos relacional: cinco estructuras en Redis. El saldo se guarda como <b>cuánto había y cuándo</b>; la recarga se calcula al leer, así no hace falta un proceso que rellene (es el <a href="' + M18 + '#reservar-codigo">balde de M18</a>). El reloj es el de Redis, <code>TIME</code>, para que dos procesos con relojes distintos no recarguen distinto (<a href="' + M18 + '#reloj-balde">18.8</a>).</p>\n')
+add('<p>No hay base de datos relacional: todo vive en unas pocas claves de Redis. El saldo se guarda como <b>cuánto había y cuándo</b>; la recarga se calcula al leer, así no hace falta un proceso que rellene (es el <a href="' + M18 + '#reservar-codigo">balde de M18</a>). El reloj es el de Redis, <code>TIME</code>, para que dos procesos con relojes distintos no recarguen distinto (<a href="' + M18 + '#reloj-balde">18.8</a>).</p>\n')
 b = []
 for i, (k, t, v) in enumerate([
         ('quota:{user}', 'hash', 'tokens, ts'), ('job:{id}', 'hash, 1 h', 'user, state, cost, answer'),
