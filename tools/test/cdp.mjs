@@ -7,7 +7,10 @@ import os from 'node:os';
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// SD_CDP_PORT gana sobre el puerto de cada script: dos pruebas a la vez necesitan puertos distintos,
+// porque con el mismo se conectan al mismo Chrome y una lee la página de la otra.
 export async function launch({ port = 9333, profile } = {}) {
+  port = Number(process.env.SD_CDP_PORT) || port;
   const dir = profile || fs.mkdtempSync(path.join(os.tmpdir(), 'sdcdp-'));
   const proc = spawn(CHROME, [
     '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${dir}`,
