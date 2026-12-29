@@ -10,14 +10,14 @@ El orden de la fila es el orden de merge. Las oleadas solo ordenan los merges.
 
 | Oleada | Guía | Rama | Plantilla | Estado |
 |---|---|---|---|---|
-| 1 | ML05 | `feat/guia-ml05-ranker` | ML04 | Pendiente (código hecho en `borradores/ml05src/`) |
-| 1 | A16 | `feat/guia-a16-busqueda` | A15, A28 | Pendiente |
-| 1 | A17 | `feat/guia-a17-cercania` | A09 | Pendiente |
-| 2 | A18 | `feat/guia-a18-kafka` | A09 | Pendiente |
-| 2 | A19 | `feat/guia-a19-gitops` | A07 | Pendiente |
-| 2 | A20 | `feat/guia-a20-inferencia-cpu` | A14 | Pendiente |
-| 3 | A21 | `feat/guia-a21-chat` | A14 | Pendiente |
-| 3 | ML06 | `feat/guia-ml06-neo4j` | ML04 | Pendiente |
+| 1 | ML05 | `feat/guia-ml05-ranker` | ML04 | Publicada el 2026-12-28 |
+| 1 | A16 | `feat/guia-a16-busqueda` | A15, A28 | Publicada el 2026-12-28 |
+| 1 | A17 | `feat/guia-a17-cercania` | A09 | Publicada el 2026-12-28 |
+| 2 | A18 | `feat/guia-a18-kafka` | A09 | Publicada el 2026-12-28 |
+| 2 | A19 | `feat/guia-a19-gitops` | A07 | Publicada el 2026-12-28 |
+| 2 | A20 | `feat/guia-a20-inferencia-cpu` | A14 | Publicada el 2026-12-28 |
+| 3 | A21 | `feat/guia-a21-chat` | A14 | Publicada el 2026-12-28 |
+| 3 | ML06 | `feat/guia-ml06-neo4j` | ML04 | Publicada el 2026-12-28 |
 | 3 | ML07 | `feat/guia-ml07-bandits` | ML04 | Pendiente |
 | 4 | A22 | `feat/guia-a22-cuotas` | A14 | Pendiente |
 | 4 | A23 | `feat/guia-a23-whatsapp` | A09 | Pendiente |
@@ -154,3 +154,23 @@ nombra otra de esta lista que va antes, lo hace en texto plano y lo avisa: el l�
    `PROGRESO.md` y la tabla de arriba.
 4. Pruebas otra vez sobre la rama integrada.
 5. Push, PR a `main`, merge con el SHA revisado, y se comprueba el deploy antes de seguir con la siguiente.
+
+## 5. Traspaso del 2026-12-28
+
+Las 18 guías están escritas y revisadas por el líder, cada una con commit local en su rama. No hay agentes en marcha.
+
+- **Publicación:** `gh` ya tiene sesión; los PR se abren y se fusionan en el orden siguiente.
+- **Orden de los PR:** primero `chore/preparar-lote-guias`; después ML05, A16, A17, A18, A19, A20, A21, ML06, ML07, A22, A23, ML08, A24, A25, A26, C1, C2 y ML09.
+- **Pruebas:** la comprobación estática de los compose pasa sin fallas en las 18 ramas. Las de la página se repiten sobre cada rama integrada (sección 4).
+- **Sin verificar:** el código de las guías no se compiló ni se ejecutó (regla del proyecto). No se leyeron línea por línea los pasos 1 a 8 de ML05 ni el final de A20. El modo oscuro no se miró en ML05, ML07 y A22.
+- **Respaldo:** transcripts y temporales de los agentes, en `~/.claude/projects/C--Users-oskar-Desktop-ia-system-desing/respaldo-guias-2026-12-28/`.
+
+Al publicar, además de lo habitual:
+
+- `repoName`: `c1-pasarela` para C1 y `a17-cerca` para A17, por confirmar en `projects.data.js`; las demás usan el nombre del archivo.
+- C2 nombra A17 y A18 en texto plano: convertirlas en enlaces.
+- ML07 nombra ML08 como "(planeada)": ajustarlo al publicar ML08. Su `learn` empieza con "Próximamente": cambiarlo.
+- ML06: enlazarla desde M48, sección 48.8.
+- A18 pide términos de glosario: partición, rebalanceo, KRaft, productor idempotente y retención.
+- Varias guías A y C mencionan la guía AH "Hilos en Java", que no está publicada: va en texto plano, sin enlace.
+- La página de `proyectos/` es la fuente de verdad: algunos generadores de `borradores/g/` conservan texto anterior.

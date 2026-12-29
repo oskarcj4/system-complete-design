@@ -1,0 +1,135 @@
+# Un broker de Kafka en modo KRaft, PostgreSQL detrás de PgBouncer y una imagen con cuatro papeles:
+# migrate (crea tablas y topics, y sale), api, worker (cobra) y reports (otro grupo sobre el mismo log).
+# Los interruptores de los experimentos se cambian por variable de entorno: DEDUPE=false docker compose up -d worker
+name: a18-cobros
+
+x-app: &app
+  build: .
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health"]
+    interval: 5s
+    retries: 30
+
+x-env: &env
+  DB_URL: jdbc:postgresql://pgbouncer:5432/app
+  DB_USER: app
+  DB_PASSWORD: app
+  KAFKA_BOOTSTRAP: kafka:19092
+
+services:
+  kafka:
+    image: apache/kafka:4.4.0
+    hostname: kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_LISTENERS: PLAINTEXT://:19092,PLAINTEXT_HOST://:9092,CONTROLLER://:29093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:19092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+      # Un solo broker: los topics internos no pueden pedir tres copias.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # Solo para el experimento de retención: revisa cada 5 s en lugar de cada 5 min.
+      KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS: 5000
+    ports:
+      - "127.0.0.1:9092:9092"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+    ports:
+      - "127.0.0.1:5436:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 2s
+      retries: 30
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.2-p0
+    environment:
+      DATABASE_URL: postgres://app:app@postgres:5432/app
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      DEFAULT_POOL_SIZE: 10
+      MAX_CLIENT_CONN: 200
+    ports:
+      - "127.0.0.1:6435:5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "app", "-d", "app"]
+      interval: 2s
+      retries: 30
+
+  migrate:
+    build: .
+    environment:
+      <<: *env
+      DB_URL: jdbc:postgresql://postgres:5432/app
+      SPRING_PROFILES_ACTIVE: migrate
+      SPRING_MAIN_WEB_APPLICATION_TYPE: none
+      FLYWAY_ENABLED: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    # Hace su trabajo y sale: el healthcheck solo cumple la regla de que todo servicio declara uno.
+    healthcheck:
+      test: ["CMD", "true"]
+
+  api:
+    <<: *app
+    environment:
+      <<: *env
+      SPRING_PROFILES_ACTIVE: api
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  # Sin puerto publicado, para poder escalarlo: docker compose up -d --scale worker=3
+  worker:
+    <<: *app
+    environment:
+      <<: *env
+      SPRING_PROFILES_ACTIVE: worker
+      DEDUPE: ${DEDUPE:-true}
+      ORDER_GUARD: ${ORDER_GUARD:-false}
+      POISON: ${POISON:-dlq}
+      PROCESS_MS: ${PROCESS_MS:-0}
+      CRASH_ON: ${CRASH_ON:-}
+      PARALLEL: ${PARALLEL:-false}
+      CONCURRENCY: ${CONCURRENCY:-8}
+      MAX_POLL_RECORDS: ${MAX_POLL_RECORDS:-10}
+      MAX_POLL_INTERVAL_MS: ${MAX_POLL_INTERVAL_MS:-300000}
+
+  reports:
+    <<: *app
+    environment:
+      <<: *env
+      SPRING_PROFILES_ACTIVE: reports
+
+volumes:
+  pgdata:
