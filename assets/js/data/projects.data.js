@@ -154,7 +154,7 @@ SD.data.projects = {
           excuse: 'Un editor de texto para dos personas a la vez.',
           learn: 'La función transform de OT llevada a Java, un dueño por documento con lease y época, el log de revisiones con escritura condicional, snapshots en R2 y los cursores de los demás por WebSocket.',
           stack: ['Spring WebSocket', 'PostgreSQL + PgBouncer', 'Redis', 'Cloudflare R2 (opcional)', 'k3s'] },
-        { id: 'a26', num: 'A26', title: 'CDN casero', tier: 'extra', status: 'proposed', repo: '', mods: ['m28'], front: false,
+        { id: 'a26', num: 'A26', title: 'Una CDN casera', tier: 'extra', status: 'ready', href: 'proyectos/a26-cdn.html', repo: '', repoName: 'a26-cdn', mods: ['m28'], front: false,
           excuse: 'Servir las imágenes de una galería desde cerca.',
           learn: 'proxy_cache de Nginx con claves, stale-while-revalidate y purga, Cache-Control y ETag bien puestos, y un Worker con la Cache API delante de tu origen.',
           stack: ['Nginx', 'Cloudflare Workers', 'Cloudflare R2'] }

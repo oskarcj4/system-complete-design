@@ -1,0 +1,39 @@
+# Dos piezas: el origen (Spring Boot) y la CDN casera (Nginx). El Worker corre aparte, con wrangler.
+# Los puertos se publican solo en 127.0.0.1: nada de esto se ve desde la red.
+# LAB_TOKEN sale de .env; el valor por defecto es de laboratorio y los scripts piden el .env.
+name: a26-cdn
+
+services:
+  origen:
+    build: .
+    environment:
+      CDN_TOKEN: ${LAB_TOKEN:-laboratorio-a26}
+      # Los tres siguientes los cambian los scripts de fallas.
+      CDN_FRESCURA: ${FRESCURA:-60s}
+      CDN_LATENCIA: ${LATENCIA:-0ms}
+      CDN_BUG_PRIVADO: ${BUG_PRIVADO:-false}
+    ports:
+      - "127.0.0.1:8081:8080"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 2s
+      retries: 30
+
+  cdn:
+    image: nginx:1.30.9-alpine3.24
+    environment:
+      # La imagen oficial pasa /etc/nginx/templates por envsubst al arrancar.
+      LAB_TOKEN: ${LAB_TOKEN:-laboratorio-a26}
+    ports:
+      - "127.0.0.1:8080:80"
+    volumes:
+      - ./nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      # El modo elige qué líneas de caché usa Nginx: bueno, o uno de los cuatro rotos.
+      - ./nginx/modos/${CDN_MODO:-bueno}.conf:/etc/nginx/lab/modo.conf:ro
+    depends_on:
+      origen:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/salud"]
+      interval: 2s
+      retries: 15
