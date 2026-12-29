@@ -293,7 +293,7 @@ def claves_fig():
     for i, r in enumerate(filas):
         y = 10 + i * 32
         for x, w, t in [(20, 180, r[0]), (210, 160, r[1]), (380, 370, r[2])]:
-            b.append(f'<rect class="{"dg-box--em" if i == 0 else "dg-box"}" x="{x}" y="{y}" width="{w}" height="26" rx="5"/>')
+            b.append(f'<rect class="{"dg-box dg-box--em" if i == 0 else "dg-box"}" x="{x}" y="{y}" width="{w}" height="26" rx="5"/>')
             b.append(text(x + 10, y + 17, t, 'dg-small dg-mono' if i and x == 20 else 'dg-small'))
     return svg('fml09h6', 770, 272, 'Las claves de Redis', 'Tabla de siete claves con su tipo y contenido: usuario, vistos, película, popular, vecinos, retiradas y marcas de eventos.', '\n'.join(b))
 
@@ -356,7 +356,7 @@ add(step('paso-etapas', 'Paso 8: el plazo, el corte y el cupo', step_map('api fe
                            ('limite = min(limite', 'Nunca se le da a una etapa más de lo que queda antes del margen.'),
                            ('except TimeoutError', 'Desde Python 3.11, <code>wait_for</code> levanta el <code>TimeoutError</code> de siempre.'),
                            ('except Exception', 'Cualquier otro fallo degrada; el detalle queda en el span.')])])
-    + pred('etapas', 'uv run pytest tests/test_etapas.py -q', 'Con las pruebas del final de la guía copiadas, dice <code>5 passed</code>.')))
+    + pred('etapas', 'uv run pytest tests/test_etapas.py -q', 'Copia solo <code>tests/test_etapas.py</code>, del final de la guía: dice <code>5 passed</code>. El archivo de juguetes de las pruebas importa <code>servicio.py</code>, así que cópialo después del paso 9.')))
 
 # ---------- 9 servicio
 add(step('paso-servicio', 'Paso 9: la request', step_map('api features candidatos filtros ranker reranking', 'Un id de persona y k.', 'La página, con su fuente y sus tiempos.', 'Las piezas anteriores quedan en orden.', '<a href="#ae-degradar">Degradar</a>', 'unos 50 min'),

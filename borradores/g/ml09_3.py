@@ -54,7 +54,7 @@ add(errs([('ModuleNotFoundError: No module named \'fakeredis\'', 'instala el gru
 
 add('<h3 id="comprueba-carga">La carga con k6</h3>\n')
 add(figure(flow('fml09c0', 'Qué mide k6', 'k6 manda 50 requests por segundo durante un minuto y comprueba dos umbrales: el percentil 99 por debajo de 200 milisegundos y más del 99.9 por ciento de respuestas 200.',
-                [('k6', '50 req/s, 60 s'), ('API', 'un proceso'), ('p(99)', '&lt; 200 ms'), ('200', '&gt; 99.9 %')]), '<b>Figura ML09.24.</b> La llegada es constante: si la API se atrasa, k6 no baja el ritmo.'))
+                [('k6', '50 req/s, 60 s'), ('API', 'un proceso'), ('p(99)', '< 200 ms'), ('200', '> 99.9 %')]), '<b>Figura ML09.24.</b> La llegada es constante: si la API se atrasa, k6 no baja el ritmo.'))
 add(W('javascript', 'carga.js', 'Carga la API y aplica los umbrales.', '<code>k6 run carga.js</code>.', 'La variable <code>API</code>, opcional.', 'Un resumen y código de salida distinto de 0 si no cumple.', 'clientes api',
       ['Definir el escenario de llegada constante.', 'Poner los dos umbrales.', 'Pedir feeds con personas repetidas y contar las degradadas.'],
       [('//', [('constant-arrival-rate', 'Llegadas fijas, no usuarios fijos.'), ("'http_req_duration'", 'El presupuesto, visto desde el cliente.'),

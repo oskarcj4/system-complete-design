@@ -150,7 +150,7 @@ def presupuesto_fig():
 add(figure(presupuesto_fig(), '<b>Figura ML09.4.</b> El reparto. El ranker se lleva la mayor parte porque es el único que hace cálculo pesado.'))
 add(figure(ficha('fml09f1', 'el plazo', 'El nombre de la etapa y la corrutina que hay que correr.', 'Calcula el límite, corre la etapa con ese tope y anota si no llegó.',
                  'El resultado, o None y una fila en degradadas.', ['límite = min(80, 170 − 60) = 80 ms', '→ timeout: {"etapa": "ranker", "motivo": "timeout"}'],
-                 'Una etapa colgada retiene la request hasta que el cliente se rinde.', '<code>feed/etapas.py</code>, paso 8'),
+                 'Una etapa colgada retiene la request hasta que el cliente se rinde.', 'feed/etapas.py, paso 8'),
               '<b>Figura ML09.5.</b> La ficha del plazo.'))
 
 # ---------- eventos
@@ -185,14 +185,14 @@ def degradar_fig():
     for i, r in enumerate(rows):
         y = 12 + i * 36
         for x, w, t in [(20, 150, r[0]), (180, 250, r[1]), (440, 310, r[2])]:
-            b.append(f'<rect class="{"dg-box--em" if i == 0 else "dg-box"}" x="{x}" y="{y}" width="{w}" height="30" rx="6"/>')
+            b.append(f'<rect class="{"dg-box dg-box--em" if i == 0 else "dg-box"}" x="{x}" y="{y}" width="{w}" height="30" rx="6"/>')
             b.append(text(x + 10, y + 20, t, 'dg-small'))
     return svg('fml09d', 770, 270, 'Qué se responde cuando falta cada pieza', 'Tabla de seis piezas: features, una fuente, filtros, ranker, re-ranking y todo Redis, con lo que se hace y lo que pierde la persona en cada caso.', '\n'.join(b))
 
 
 add(figure(degradar_fig(), '<b>Figura ML09.8.</b> La tabla de degradación. La respuesta dice en <code>fuente</code> y <code>degradadas</code> cuál de estos casos fue.'))
 add(figure(ficha('fml09f2', 'el corte', 'El resultado de cada llamada a Redis: bien o mal.', 'Cuenta fallos seguidos; al quinto se abre 5 segundos.', 'Abierto o cerrado.',
-                 ['mal, mal, mal, mal, mal → abierto 5 s', 'pasan 5 s → se prueba de nuevo'], 'Con Redis colgado, cada request espera cada timeout entero.', '<code>feed/etapas.py</code>, paso 8'),
+                 ['mal, mal, mal, mal, mal → abierto 5 s', 'pasan 5 s → se prueba de nuevo'], 'Con Redis colgado, cada request espera cada timeout entero.', 'feed/etapas.py, paso 8'),
               '<b>Figura ML09.9.</b> La ficha del corte.'))
 
 # ---------- clave caliente
@@ -232,7 +232,7 @@ add(f'<p><dfn data-term="opentelemetry">OpenTelemetry</dfn> crea un <dfn data-te
 
 def trace_fig():
     b = [text(20, 24, 'un trace (las barras muestran el límite de cada etapa, no una medición)', 'dg-small')]
-    b.append('<rect class="dg-box--em" x="170" y="36" width="580" height="24" rx="4"/>')
+    b.append('<rect class="dg-box dg-box--em" x="170" y="36" width="580" height="24" rx="4"/>')
     b.append(text(160, 53, 'feed', 'dg-small', 'end'))
     for i, (lab, ini, ms) in enumerate([('features', 0, 20), ('candidatos.*', 20, 40), ('filtros', 60, 15), ('ranker', 75, 80), ('reranking', 155, 15)]):
         y = 68 + i * 30
