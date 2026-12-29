@@ -146,7 +146,7 @@ SD.data.projects = {
           excuse: 'Un chat entre amigos con confirmaciones de entrega.',
           learn: 'WebSocket en varios pods, un registro de sesiones en Redis para saber en qué pod está cada persona, buzón para quien no está conectado, confirmaciones de enviado, entregado y leído, presencia con TTL y la tormenta de reconexión al reiniciar un pod.',
           stack: ['Spring WebSocket', 'Redis', 'PostgreSQL + PgBouncer', 'k3s'] },
-        { id: 'a24', num: 'A24', title: 'Mini Twitter', tier: 'extra', status: 'proposed', repo: '', mods: ['m30'], front: false,
+        { id: 'a24', num: 'A24', title: 'Mini Twitter', tier: 'extra', status: 'ready', href: 'proyectos/a24-twitter.html', repo: '', repoName: 'a24-twitter', mods: ['m30'], front: false,
           excuse: 'Un timeline para cien cuentas y una famosa.',
           learn: 'Ids Snowflake, fan-out en escritura a timelines en Redis, el caso híbrido para la cuenta famosa y contadores con write-behind.',
           stack: ['Redis', 'Redis Streams', 'PostgreSQL + PgBouncer'] },
