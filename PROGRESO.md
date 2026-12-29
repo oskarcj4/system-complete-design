@@ -10,6 +10,7 @@
 **Pedido vigente (2026-12-28):** escribir en paralelo las 18 guías que faltan (ML05–ML09, A16–A26, C1 y C2), con un agente por guía y un PR por guía que el líder revisa y fusiona. El encargo común, las oleadas y el estado de cada guía están en `PLAN_GUIAS_RESTANTES.md`. Reemplaza el orden y la regla de commits del pedido del 2026-11-26.
 
 - **ML05 publicada (2026-12-28):** `proyectos/ml05-ranker.html`, con sus decisiones en `data/projects/ml05.data.js` y su código en `borradores/ml05src/`. Sin compilar ni ejecutar.
+- **A16 publicada (2026-12-28):** `proyectos/a16-busqueda.html`, con sus decisiones en `data/projects/a16.data.js` y su código en `borradores/a16src/`. Sin compilar ni ejecutar.
 
 **Pedido anterior (2026-11-26):** "implementa todos los laboratorios que hacen falta por implementar", con commits granulares por guía que escribe el usuario. Claude lidera y revisa; Sonnet escribe, Haiku explora. Orden: IA06–IA08, ML02–ML05, A16–A26, C1, C2; ML06–ML09 esperan sus módulos (M47+).
 
