@@ -71,7 +71,7 @@ add(figure(flow('fml09v', 'Una request del feed en seis pasos y el evento que la
                 'Seis cajas: features, candidatos, filtros, ranker, re-ranking y respuesta. Después, el evento de la persona pasa por Redpanda y el consumidor hasta Redis, y la siguiente request ya lo ve.',
                 [('Features', 'quién es, qué vio'), ('Candidatos', 'tres fuentes a la vez'), ('Filtros', 'visto y retirado'), ('Ranker', 'ordena con LightGBM'),
                  ('Re-ranking', 'variedad'), ('Respuesta', '10 películas'), ('Evento', 'POST, Redpanda'), ('Consumidor', 'actualiza Redis')]),
-              '<b>Figura ML09.2.</b> La fila de arriba es la request; la de abajo, lo que la persona hace después.'))
+              '<b>Figura ML09.2.</b> Las seis primeras cajas son la request; las dos últimas, lo que la persona hace después.'))
 
 # ---------------------------------------------------------------- antes de empezar
 add('<h2 id="antes">Antes de empezar</h2>\n')

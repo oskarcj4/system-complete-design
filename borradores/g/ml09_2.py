@@ -100,7 +100,7 @@ add('''<div class="endpoint">
 add('<h2 id="dependencias">Dependencias</h2>\n')
 add(table(['Dependencia', 'Para qué'], [
     ['<code>numpy</code> 2.5.5, <code>scipy</code> 1.18.1, <code>pandas</code> 3.1.2', 'Matrices, la SVD de los vectores y la partición de los eventos.'],
-    ['<code>lightgbm</code> 4.7.0', 'El ranker.'],
+    ['<code>lightgbm</code> 4.7.0, <code>scikit-learn</code> 1.9.1', 'El ranker. <code>LGBMClassifier</code> es la interfaz de scikit-learn y no funciona sin él.'],
     ['<code>redis</code> 8.2.1', 'El cliente, en versión síncrona (consumidor) y asíncrona (API).'],
     ['<code>confluent-kafka</code> 2.16.2', 'Productor y consumidor para Redpanda.'],
     ['<code>fastapi</code> 0.165.0, <code>uvicorn</code> 0.54.0', 'La API y su servidor.'],

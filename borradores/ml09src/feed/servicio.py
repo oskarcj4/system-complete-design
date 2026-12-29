@@ -57,6 +57,8 @@ class Servicio:
             return candidatos.por_popular(await self.populares())
 
         async def item_item():
+            if not u.recientes:   # sin historia no se llama a Redis: no es un éxito que el corte deba contar
+                return {}
             return candidatos.por_item(u.recientes, await self.redis("vecinos", u.recientes))
 
         async def vectorial():
