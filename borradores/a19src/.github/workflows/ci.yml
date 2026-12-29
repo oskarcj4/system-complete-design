@@ -1,0 +1,100 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    # El commit del digest solo toca deploy/: no vuelve a disparar la construcción.
+    paths-ignore: ["deploy/**", "**.md"]
+  pull_request:
+
+# Nada por defecto: cada job pide lo suyo.
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+      # Testcontainers usa el Docker del runner: no hay que declarar servicios.
+      - run: ./mvnw -B -ntp verify
+
+  imagen:
+    needs: pruebas
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      imagen: ${{ steps.publicar.outputs.imagen }}
+      digest: ${{ steps.publicar.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+      - run: ./mvnw -B -ntp -DskipTests package
+      - name: Construir
+        run: |
+          docker build --pull --build-arg GIT_SHA="$GITHUB_SHA" -t encargos:ci .
+      - name: Escanear antes de publicar
+        run: |
+          docker save encargos:ci -o imagen.tar
+          docker run --rm -v "$PWD:/trabajo:ro" aquasec/trivy:0.77.0 image \
+            --input /trabajo/imagen.tar --scanners vuln \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+      - name: Publicar en GHCR
+        id: publicar
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # GHCR solo admite nombres en minúsculas.
+          IMAGEN="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag encargos:ci "$IMAGEN:$GITHUB_SHA"
+          docker push "$IMAGEN:$GITHUB_SHA"
+          DIGEST=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGEN:$GITHUB_SHA" | cut -d@ -f2)
+          echo "imagen=$IMAGEN" >> "$GITHUB_OUTPUT"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+  desplegar:
+    needs: imagen
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Anotar el digest en Git
+        env:
+          IMAGEN: ${{ needs.imagen.outputs.imagen }}
+          DIGEST: ${{ needs.imagen.outputs.digest }}
+        run: |
+          ARCHIVO=deploy/app/kustomization.yaml
+          sed -i -E "s|^(    newName: ).*|\1$IMAGEN|; s|^(    digest: ).*|\1$DIGEST|" "$ARCHIVO"
+          grep -q "digest: $DIGEST" "$ARCHIVO"
+          if git diff --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "deploy: ${GITHUB_SHA::7} como ${DIGEST::19}"
+          git pull --rebase origin main
+          git push origin main

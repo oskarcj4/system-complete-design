@@ -11,7 +11,7 @@ Curso web en español de diseño de sistemas reales:
 - **Parte III:** casos de estudio: Stripe (M27), Cloudflare (M28) y WhatsApp (M29). La Fase 2 suma Twitter (M30), Google Docs (M31) y el Checkpoint D (diseña un Slack), que la cierra.
 - **Parte IV:** ciberseguridad (M32–M38 y el Checkpoint E): firewalls, hardening de Linux, operación de SysAdmin, seguridad en bases de datos, criptografía, nube segura y Active Directory. Publicados M32 (firewalls), M33 (hardening de Linux), M34 (operación de SysAdmin), M35 (seguridad en bases de datos), M36 (criptografía desde cero), M37 (arquitecturas seguras en la nube) y M38 (Active Directory, cómo se ataca y cómo se defiende), más el Checkpoint E, que cierra la parte. La Parte IV está completa. Cuenta para el progreso. Plan detallado en `PLAN_SEGURIDAD.md`. Currículo en `PLAN.md`.
 - **Parte V:** manejo de pagos (M39 en adelante), del lado del comercio que cobra: las intuiciones de diseño (tablas, idempotencia, locks, webhooks, implementación propia y seguridad), no el código, que está en las guías A15, A27 y A28. Publicado M39 (manejo de pagos); M40 y M41 están propuestos en `PLAN.md`. Cuenta para el progreso.
-- **Parte VI:** ML System Design, sistemas de recomendación (M42–M53 y el Checkpoint F): método y métricas, datos, modelos clásicos, recuperación, ranking, exploración, grafos y amigos, experimentos, serving, engagement responsable y dos casos con mapa. Va al final de la ruta, después de la Fase 2, y cuenta para el progreso. Publicados M42 (el método de ML System Design), M43 (datos, eventos y features), M44 (modelos clásicos: popularidad, contenido y filtrado colaborativo), M45 (recuperación a escala: dos torres y búsqueda vectorial) y M46 (ranking: del modelo lineal al multi-tarea); el resto está como `soon`. Plan en `PLAN_ML_SYSTEM_DESIGN.md`, guías prácticas ML00–ML09 en `PLAN_ML_GUIAS.md` (como `mlTracks`): publicadas ML00 (el laboratorio de recomendación), ML01 (la línea base: lo popular, bien medido) y ML02 («comprados juntos» con filtrado colaborativo ítem a ítem) y ML03 («para ti» con factorización implícita) y ML04 (candidatos con dos torres, FAISS y pgvector), las demás `proposed`. Siguen las reglas de los tutoriales de AI Engineering, sin los dos modelos a la par: cada guía se mide con el laboratorio de ML00 contra la línea base de ML01.
+- **Parte VI:** ML System Design, sistemas de recomendación (M42–M53 y el Checkpoint F): método y métricas, datos, modelos clásicos, recuperación, ranking, exploración, grafos y amigos, experimentos, serving, engagement responsable y dos casos con mapa. Va al final de la ruta, después de la Fase 2, y cuenta para el progreso. Publicados M42 (el método de ML System Design), M43 (datos, eventos y features), M44 (modelos clásicos: popularidad, contenido y filtrado colaborativo), M45 (recuperación a escala: dos torres y búsqueda vectorial) y M46 (ranking: del modelo lineal al multi-tarea); el resto está como `soon`. Plan en `PLAN_ML_SYSTEM_DESIGN.md`, guías prácticas ML00–ML09 en `PLAN_ML_GUIAS.md` (como `mlTracks`): publicadas ML00 (el laboratorio de recomendación), ML01 (la línea base: lo popular, bien medido) y ML02 («comprados juntos» con filtrado colaborativo ítem a ítem) y ML03 («para ti» con factorización implícita) y ML04 (candidatos con dos torres, FAISS y pgvector) y ML05 (un ranker con LightGBM y features sin fugas) y ML06 (personas que quizás conozcas, con Neo4j) y ML07 (explorar con bandits) y ML08 (un A/B y una evaluación contrafactual), las demás `proposed`. Siguen las reglas de los tutoriales de AI Engineering, sin los dos modelos a la par: cada guía se mide con el laboratorio de ML00 contra la línea base de ML01.
 - **Parte VII:** Blue Team y DevSecOps (M54–M61 y el Checkpoint G): threat modeling, AppSec en el ciclo de vida, cadena de suministro, contenedores y Kubernetes, gestión de vulnerabilidades, detection engineering y el SOC, respuesta a incidentes y forense, y seguridad de red y del correo, todo defensivo y sobre un mismo sistema de ejemplo, "Tienda Norte". Publicados M54 a M61 y el Checkpoint G (`checkpoint-g.html`, el programa de seguridad del primer año de una startup), que cierra la parte. La Parte VII está completa. Va después de la Parte VI y cuenta para el progreso. Plan en `PLAN_DEVSECOPS.md`. Guías SEC00–SEC08 (serie `secTracks` en `projects.data.js` con `series: 'sec'`, dibujada en `[data-sec-tracks]` de `proyectos.html#devsecops`): publicada SEC00 (el laboratorio: Tienda Norte mínima en FastAPI, PostgreSQL y Nginx, y Wazuh 4.14.10 en un solo nodo que lee sus logs JSON por volúmenes de solo lectura) y SEC01 (un pipeline de GitHub Actions con cinco jobs: pytest del formato del log, gitleaks, Semgrep con reglas propias, Trivy y ZAP baseline, con excepciones que vencen) y SEC02 (SBOM con Syft, Grype antes de subir, firma sin llaves con cosign, provenance de GitHub y un despliegue que solo levanta la imagen verificada por digest; pide el repositorio público), SEC03 (Terraform con un plan sin cuenta en cada pull request, Checkov con una lista corta y reglas propias en Rego v1 con Conftest) y SEC04 (k3s con Pod Security restricted, una ValidatingAdmissionPolicy con las imágenes permitidas por digest, la firma exigida con un ImageValidatingPolicy de Kyverno, NetworkPolicy que niegan todo y Falco con una regla propia) y SEC05 (reglas Sigma con correlaciones probadas con pySigma y SQLite en un job del pipeline, la prueba de pares con el XML de Wazuh, Falco en Wazuh, alertas de silencio por fuente y emulaciones solo contra el laboratorio) y SEC06 (auditd y osquery 5.24.1 en Wazuh, un incidente jugado con guion, contención con `pause`, evidencia con hash y custodia, línea de tiempo en UTC y postmortem) y SEC07 (cuatro señuelos, una cuenta, un token en el repositorio, una vista de PostgreSQL con `RAISE LOG` en un log JSON y un archivo vigilado por auditd, cada uno con su regla de nivel 12, su par en Sigma y su emulación) y SEC08 (un agente de triaje en LangGraph que lee el indexer y la API del manager, propone una de tres acciones con Claude o Ollama, pone la alerta entre etiquetas escapada y pausa la API solo después de un `interrupt`, con clave de idempotencia en SQLite, pytest sin modelo y pass^k): la serie está completa. Siguen la estructura de los tutoriales de AI Engineering sin los dos modelos; cada técnica se provoca solo contra el laboratorio propio y termina en la alerta o el control que la ve. Las demás guías reutilizan la carpeta `sec-lab/` con `tienda-norte/` y `wazuh-docker/` lado a lado.
 - **Parte VIII:** AI Engineering, modelos, harnesses y agentes (M62–M72 y el Checkpoint H): la pila de un agente, tool calling por dentro, anatomía y elección de un harness, permisos y sandbox, extensiones, context engineering, orquestadores (DeepSec), open weights, jailbreak y red teaming (solo conceptual y defensivo) y evals de agentes. Publicados M62 (la pila de un agente), M63 (tool calling por dentro), M64 (anatomía de un harness), M65 (elegir un harness), M66 (permisos, sandbox y autonomía), M67 (extender un harness), M68 (context engineering y memoria) M69 (orquestadores: agentes que lanzan agentes), M70 (modelos open weights y serving propio), M71 (jailbreak, injection y red teaming) y M72 (evals de agentes), más el Checkpoint H, que cierra la parte. La Parte VIII está completa. Plan en `PLAN_AI_ENGINEERING.md`, con las guías IA07 e IA08 propuestas. Cuenta para el progreso.
 - **Parte IX:** seguridad web, del navegador al servidor (M73–M85 y el Checkpoint I): el navegador por dentro, origen y cookies, CORS, CSRF, XSS, CSP y cabeceras, inyecciones, control de acceso, sesiones, archivos y SSRF, otros ataques, renderizado y Next.js, y WebAssembly, con ejemplos en PHP sobre el proyecto del usuario (`C:\xampp\htdocs\SistemaControlPracticas`). Publicados M73 (el navegador por dentro), M74 (origen, sitio y cookies), M75 (CORS a fondo), M76 (CSRF), M77 (XSS y el DOM), M78 (CSP y cabeceras), M79 (inyecciones), M80 (control de acceso roto), M81 (autenticación y sesiones), M82 (archivos, SSRF y redirecciones), M83 (otros ataques), M84 (modelos de renderizado: PHP, SPA y Next.js) y M85 (WebAssembly), más el Checkpoint I, que cierra la parte. La Parte IX está completa. Guías WEB00–WEB10 (PHP 8.3 sobre el repositorio del usuario, serie `webTracks` en `projects.data.js` con `series: 'web'`, dibujada en `[data-web-tracks]` de `proyectos.html#seguridad-web`): publicadas WEB00 (el laboratorio), WEB01 (lo que no debe verse), WEB02 (sesión y login), WEB03 (CSRF), WEB04 (CORS), WEB05 (XSS en el feed), WEB06 (control de acceso), WEB07 (inyecciones), WEB08 (subir el CV y SSRF) y WEB09 (cabeceras) y WEB10 (carreras y lógica de negocio): la serie está completa. Siguen las reglas de las guías de proyectos sin la sección `#hilos`, y cada una trae su página atacante en `C:\xampp\htdocs\atacante` y un script `lab/webNN.ps1` con lo que tiene que salir. Plan, auditoría del proyecto y guías en `PLAN_SEGURIDAD_WEB.md` (WEB11 y WEB12 no están aprobadas). Regla: todo se prueba solo contra el laboratorio propio en localhost, con payloads mínimos, sin evasión de WAF, y cada ataque termina en su mitigación. Cuenta para el progreso.
@@ -702,9 +702,22 @@ ia-system-desing
 │       │   │       a13.data.js
 │       │   │       a14.data.js
 │       │   │       a15.data.js
+│       │   │       a16.data.js
+│       │   │       a17.data.js
+│       │   │       a18.data.js
+│       │   │       a19.data.js
+│       │   │       a20.data.js
+│       │   │       a21.data.js
+│       │   │       a22.data.js
+│       │   │       a23.data.js
+│       │   │       a24.data.js
+│       │   │       a25.data.js
+│       │   │       a26.data.js
 │       │   │       a27.data.js
 │       │   │       a28.data.js
 │       │   │       a29.data.js
+│       │   │       c1.data.js
+│       │   │       c2.data.js
 │       │   │       ia00.data.js
 │       │   │       ia01.data.js
 │       │   │       ia02.data.js
@@ -716,6 +729,10 @@ ia-system-desing
 │       │   │       ml02.data.js
 │       │   │       ml03.data.js
 │       │   │       ml04.data.js
+│       │   │       ml05.data.js
+│       │   │       ml06.data.js
+│       │   │       ml07.data.js
+│       │   │       ml08.data.js
 │       │   │       sec00.data.js
 │       │   │       sec01.data.js
 │       │   │       sec02.data.js
@@ -1006,9 +1023,22 @@ ia-system-desing
 │       a13-oauth.html
 │       a14-observabilidad.html
 │       a15-pagos.html
+│       a16-busqueda.html
+│       a17-cercania.html
+│       a18-kafka.html
+│       a19-gitops.html
+│       a20-inferencia-cpu.html
+│       a21-chat.html
+│       a22-cuotas.html
+│       a23-whatsapp.html
+│       a24-twitter.html
+│       a25-docs.html
+│       a26-cdn.html
 │       a27-cine.html
 │       a28-cine.html
 │       a29-servidor-seguro.html
+│       c1-pagos.html
+│       c2-pedidos.html
 │       ia00-laboratorio.html
 │       ia01-agente-guardia.html
 │       ia02-analista.html
@@ -1020,6 +1050,10 @@ ia-system-desing
 │       ml02-comprados-juntos.html
 │       ml03-para-ti.html
 │       ml04-dos-torres.html
+│       ml05-ranker.html
+│       ml06-neo4j.html
+│       ml07-bandits.html
+│       ml08-ab.html
 │       sec00-laboratorio.html
 │       sec01-pipeline.html
 │       sec02-sbom-firma.html
