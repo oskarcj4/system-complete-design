@@ -73,7 +73,7 @@ h2('hilos', 'La versión con hilos')
 p('El reparto del paso 6 atiende un pedido por vez. Con muchos esperando, cada uno paga dos consultas a Redis y una '
   'transacción antes de que empiece el siguiente. La versión con hilos lanza un hilo virtual por pedido y un '
   '<code>Semaphore</code> deja pasar de a cuatro, menos que las 10 conexiones del pool. La teoría (hilos virtuales, '
-  'pools, deadlock) está en <a href="ah-hilos.html">la guía AH</a>.')
+  'pools, deadlock) está en la guía AH "Hilos en Java".')
 
 
 def timeline(i):
