@@ -64,7 +64,7 @@ fig(seq('a25f4', 'El mismo envío dos veces', 'La pestaña manda seq 2, se corta
     '<b>Figura A25.19.</b> El reenvío recibe el ack de la revisión original.')
 add(f('scripts/reconexion.sh', 'bash'))
 add(fail(4, 'el ack perdido',
-         '<code>bash scripts/reconexion.sh</code>. Después repítelo en el navegador: "Cortar la red", escribe, "Volver la red".',
+         '<code>bash scripts/reconexion.sh</code>. Después repítelo en el navegador: "Cortar la red", escribe, "Reconectar".',
          'La tabla de revisiones tiene dos filas, no tres, y <code>PENDIENTE </code> aparece una sola vez en el texto.',
          'Sin una clave de idempotencia, cada corte de wifi duplicaría texto.',
          'No hay nada que deshacer.'))
