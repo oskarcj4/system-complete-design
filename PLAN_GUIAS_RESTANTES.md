@@ -159,7 +159,7 @@ nombra otra de esta lista que va antes, lo hace en texto plano y lo avisa: el l�
 
 Las 18 guías están escritas y revisadas por el líder, cada una con commit local en su rama. No hay agentes en marcha.
 
-- **Bloqueado por el usuario:** `gh auth login`. Nada se ha subido a GitHub.
+- **Publicación:** `gh` ya tiene sesión; los PR se abren y se fusionan en el orden siguiente.
 - **Orden de los PR:** primero `chore/preparar-lote-guias`; después ML05, A16, A17, A18, A19, A20, A21, ML06, ML07, A22, A23, ML08, A24, A25, A26, C1, C2 y ML09.
 - **Pruebas:** la comprobación estática de los compose pasa sin fallas en las 18 ramas. Las de la página se repiten sobre cada rama integrada (sección 4).
 - **Sin verificar:** el código de las guías no se compiló ni se ejecutó (regla del proyecto). No se leyeron línea por línea los pasos 1 a 8 de ML05 ni el final de A20. El modo oscuro no se miró en ML05, ML07 y A22.
