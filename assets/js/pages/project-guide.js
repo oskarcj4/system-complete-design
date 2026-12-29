@@ -77,8 +77,8 @@
   }
 
   function hlXml(src) {
-    var re = /(<!--[\s\S]*?-->)|(<\/?)([A-Za-z_][\w:.-]*)|("[^"]*")|(\/?>)/g;
-    return tokens(src, re, ['c-c', null, 'c-k', 'c-s', null]);
+    var re = /(<!--[\s\S]*?-->)|(<\/?[A-Za-z_][\w:.-]*)|("[^"]*")|(\/?>)/g;
+    return tokens(src, re, ['c-c', 'c-k', 'c-s', null]);
   }
 
   var SH_KW = /^(if|then|else|elif|fi|for|in|do|done|while|case|esac|function|export|local|return|exec|set)$/;
