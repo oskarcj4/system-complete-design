@@ -92,7 +92,7 @@ tab.append(box(20, 30, 220, 76, 'documents', 'epoch = 2, head_rev = 3', 'db'))
 tab.append(box(285, 30, 220, 76, 'revisions', 'PK (doc_id, rev)', 'db'))
 tab.append(box(550, 30, 200, 76, 'snapshots', 'rev, object_key, sha256', 'db'))
 tab.append(edge('a25tab', 'M283 68 H244', label=None))
-tab.append(edge('a25tab', 'M548 68 H509', label=None))
+tab.append(edge('a25tab', 'M650 28 V12 H130 V26'))
 for i, (rev, op, ep) in enumerate([(1, '["hola"]', 1), (2, '[4," mundo"]', 1), (3, '["¡"]', 2)]):
     tab.append(text(285, 140 + 20 * i, f'rev {rev}   {op}   época {ep}', 'dg-small dg-mono'))
 tab.append(text(20, 140, 'Texto en rev 3:', 'dg-small'))
