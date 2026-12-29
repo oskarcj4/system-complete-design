@@ -124,7 +124,7 @@ SD.data.projects = {
       id: 'ia', label: 'Parte II', title: 'Un ChatGPT en una sola CPU', line: '--line-p2',
       intro: 'Un modelo chico servido con Ollama en una CPU. Va a ser lento, y eso es parte de la lección: los mismos cuellos de botella que M12 a M20 miden en GPUs, a escala de una computadora.',
       items: [
-        { id: 'a20', num: 'A20', title: 'Banco de inferencia en una CPU', tier: 'core', status: 'proposed', repo: '', mods: ['m12', 'm13', 'm14', 'm15'], front: false,
+        { id: 'a20', num: 'A20', title: 'Banco de inferencia en una CPU', tier: 'core', status: 'ready', href: 'proyectos/a20-inferencia-cpu.html', repo: '', repoName: 'a20-inferencia-cpu', mods: ['m12', 'm13', 'm14', 'm15'], front: false,
           excuse: '¿Cuánto aguanta tu computadora?',
           learn: 'Ollama en Docker y Spring AI; tiempo al primer token y tokens por segundo; prefill contra decode con prompts largos; el mismo modelo en q4_K_M y q8_0; concurrencia con OLLAMA_NUM_PARALLEL (throughput contra latencia); y el cold start al cargar un modelo. Con modelos de 0.5 a 3 mil millones de parámetros; la tabla de resultados la llenas con tu hardware.',
           stack: ['Ollama', 'Spring AI', 'Gatling'] },

@@ -14,6 +14,7 @@
 - **A17 publicada (2026-12-28):** `proyectos/a17-cercania.html`, con sus decisiones en `data/projects/a17.data.js` y su código en `borradores/a17src/`. Sin compilar ni ejecutar.
 - **A18 publicada (2026-12-28):** `proyectos/a18-kafka.html`, con sus decisiones en `data/projects/a18.data.js` y su código en `borradores/a18src/`. Sin compilar ni ejecutar.
 - **A19 publicada (2026-12-28):** `proyectos/a19-gitops.html`, con sus decisiones en `data/projects/a19.data.js` y su código en `borradores/a19src/`. Sin compilar ni ejecutar.
+- **A20 publicada (2026-12-28):** `proyectos/a20-inferencia-cpu.html`, con sus decisiones en `data/projects/a20.data.js` y su código en `borradores/a20src/`. Sin compilar ni ejecutar.
 
 **Pedido anterior (2026-11-26):** "implementa todos los laboratorios que hacen falta por implementar", con commits granulares por guía que escribe el usuario. Claude lidera y revisa; Sonnet escribe, Haiku explora. Orden: IA06–IA08, ML02–ML05, A16–A26, C1, C2; ML06–ML09 esperan sus módulos (M47+).
 
