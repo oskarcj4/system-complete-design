@@ -235,7 +235,7 @@ SD.data.projects = {
   mlTracks: [
     {
       id: 'ml', label: 'ML System Design', title: 'Sistemas de recomendación, construidos', line: '--line-p6',
-      intro: 'Una guía por idea de la Parte VI, en Python y con datos públicos: la línea base, dos algoritmos para recomendar productos, la recuperación vectorial, un ranker, amigos con un grafo, exploración, experimentos y un feed completo. Cada una se mide contra lo más popular. Publicadas ML00 a ML07; las demás, próximamente.',
+      intro: 'Una guía por idea de la Parte VI, en Python y con datos públicos: la línea base, dos algoritmos para recomendar productos, la recuperación vectorial, un ranker, amigos con un grafo, exploración, experimentos y un feed completo. Cada una se mide contra lo más popular. Publicadas ML00 a ML08; las demás, próximamente.',
       items: [
         { id: 'ml00', num: 'ML00', title: 'El laboratorio de recomendación', tier: 'core', status: 'ready', href: 'proyectos/ml00-laboratorio.html', repo: '', repoName: 'ml00-laboratorio', mods: ['m42', 'm43'], front: false,
           excuse: 'Antes del primer algoritmo, el lugar donde vas a medir todos.',
@@ -269,10 +269,10 @@ SD.data.projects = {
           excuse: 'Cien videos nuevos y pocas impresiones para probarlos.',
           learn: 'Un simulador de clics donde sabes la respuesta: azar y codicioso como líneas base, epsilon-greedy, UCB1, Thompson y un bandit contextual, el arrepentimiento con varias semillas, la propensión registrada, la recompensa que llega tarde y el bucle de retroalimentación con y sin exploración.',
           stack: ['Python 3.13', 'numpy'] },
-        { id: 'ml08', num: 'ML08', title: 'Un A/B y una evaluación contrafactual', tier: 'extra', status: 'proposed', repo: '', mods: ['m49'], front: false,
+        { id: 'ml08', num: 'ML08', title: 'Un A/B y una evaluación contrafactual', tier: 'extra', status: 'ready', href: 'proyectos/ml08-ab.html', repo: '', repoName: 'ml08-ab', mods: ['m49'], front: false,
           excuse: '¿Lo lanzas? Antes, cuántos usuarios necesitas y qué dicen los logs.',
-          learn: 'Próximamente. Potencia y tamaño de muestra, un A/B simulado con efecto novedad y SRM, CUPED, y la evaluación IPS y SNIPS con la propensión registrada del Open Bandit Dataset.',
-          stack: ['Python 3.13', 'numpy', 'scipy'] },
+          learn: 'Potencia y tamaño de muestra, un A/B simulado con efecto novedad y SRM, CUPED, y la evaluación IPS y SNIPS con la propensión registrada del Open Bandit Dataset.',
+          stack: ['Python 3.13', 'numpy', 'scipy', 'FastAPI'] },
         { id: 'ml09', num: 'ML09', title: 'Un feed de punta a punta en 200 ms', tier: 'extra', status: 'proposed', repo: '', mods: ['m50', 'm52'], front: false,
           excuse: 'Todo junto, bajo carga y con piezas que se caen.',
           learn: 'Próximamente. Eventos en Redpanda, features en Redis, candidatos de tres fuentes, filtros, ranker y re-ranking con un timeout por etapa, degradación a lo popular, traces con OpenTelemetry y carga con k6 contra el p99.',
