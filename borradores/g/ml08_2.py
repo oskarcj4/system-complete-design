@@ -63,7 +63,7 @@ add(hito(2, 3, 100, 'Un A/B de punta a punta', 'Una tienda simulada donde conoce
 
 def novedad_fig():
     f = 'fml08n'
-    b = ['<path class="sim-axis" d="M60 20 V190 H740"/>', text(30, 24, 'lift'), text(690, 210, 'día')]
+    b = ['<path class="dg-edge" d="M60 20 V190 H740"/>', text(30, 24, 'lift'), text(690, 210, 'día')]
     pts = ' '.join(f'{60 + d * 48},{190 - (0.002 + 0.01 * 2.718281828 ** (-d / 3)) * 13000:.0f}' for d in range(14))
     b.append(f'<polyline fill="none" style="stroke: var(--l-service); stroke-width: 2" points="{pts}"/>')
     b.append('<path class="dg-feedback" d="M60 164 H740"/>')

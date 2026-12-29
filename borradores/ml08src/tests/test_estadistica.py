@@ -18,7 +18,7 @@ def test_cuped_quita_toda_la_varianza_si_la_historia_lo_explica():
     y = 2 * x                      # theta = 2
     t = cuped.theta(y, x)
     assert t == pytest.approx(2)
-    assert cuped.ajustar(y, x, t, x.mean()).tolist() == [5, 5, 5, 5]
+    assert cuped.ajustar(y, x, t, x.mean()) == pytest.approx([5, 5, 5, 5])
 
 
 def test_analizar_por_visita_promete_de_mas():
