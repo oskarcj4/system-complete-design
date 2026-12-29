@@ -10,7 +10,7 @@ El orden de la fila es el orden de merge. Las oleadas solo ordenan los merges.
 
 | Oleada | Guía | Rama | Plantilla | Estado |
 |---|---|---|---|---|
-| 1 | ML05 | `feat/guia-ml05-ranker` | ML04 | Pendiente (código hecho en `borradores/ml05src/`) |
+| 1 | ML05 | `feat/guia-ml05-ranker` | ML04 | Publicada el 2026-12-28 |
 | 1 | A16 | `feat/guia-a16-busqueda` | A15, A28 | Pendiente |
 | 1 | A17 | `feat/guia-a17-cercania` | A09 | Pendiente |
 | 2 | A18 | `feat/guia-a18-kafka` | A09 | Pendiente |
