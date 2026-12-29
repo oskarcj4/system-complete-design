@@ -194,7 +194,7 @@ def fig_inbox():
         box(480, 40, 180, 56, "provider_events", "PK: event_id", layer="queue", mono=True),
         box(480, 160, 180, 56, "worker", "lee la inbox", layer="service"),
         box(230, 160, 170, 56, "Stripe: retrieve", "el estado de ahora", layer="external"),
-        box(20, 160, 130, 56, "apply()", "ver figura C1.5", mono=True),
+        box(20, 160, 130, 56, "apply()", "ver figura C1.6", mono=True),
         arrow("M152 68 H226"), arrow("M402 68 H476"), arrow("M570 98 V156"),
         arrow("M478 188 H404"), arrow("M228 188 H154"),
         text(315, 118, "responde 200 sin hacer el trabajo"),

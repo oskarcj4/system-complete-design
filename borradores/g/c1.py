@@ -128,7 +128,7 @@ Authorization: Bearer tk_demo_norte
 Pasarela-Min-LSN: 0/1A2B3C4''', PAYMENT,
                [(200, "El header <code>Pasarela-Read-From</code> dice <code>replica</code> o <code>primary</code>."),
                 (404, "No existe o es de otro comercio: no se distingue.")]))
-    w(endpoint("POST", "/v1/payments/{id}/refund", "Reembolsa el total. Repetirlo devuelve lo mismo.", "", PAYMENT,
+    w(endpoint("POST", "/v1/payments/{id}/refund", "Reembolsa el total. Repetirlo devuelve lo mismo.", "", PAYMENT.replace("succeeded", "refunded"),
                [(200, "Quedó <code>refunded</code>."), (202, "Stripe aceptó y aún no lo confirma."),
                 (404, "No existe o no es tuyo."), (409, "No está aprobado.")]))
     w(endpoint("GET", "/v1/balance", "Cuánto le debe la pasarela al comercio, sumado desde el ledger.", "",
