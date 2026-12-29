@@ -705,6 +705,7 @@ ia-system-desing
 │       │   │       a16.data.js
 │       │   │       a17.data.js
 │       │   │       a18.data.js
+│       │   │       a19.data.js
 │       │   │       a27.data.js
 │       │   │       a28.data.js
 │       │   │       a29.data.js
@@ -1013,6 +1014,7 @@ ia-system-desing
 │       a16-busqueda.html
 │       a17-cercania.html
 │       a18-kafka.html
+│       a19-gitops.html
 │       a27-cine.html
 │       a28-cine.html
 │       a29-servidor-seguro.html
