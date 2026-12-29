@@ -50,7 +50,8 @@ class ReindexadoTest extends Integracion {
         reindexador.construir("recetas-v2", "recetas-v2");
         reindexador.activar("recetas-v2");
         reindexador.activar("recetas-v1");
-        assertThat(es.indices().existsAlias(e -> e.index("recetas-v1").name("recetas")).value()).isTrue();
+        assertThat(administrador.activo("recetas-v1")).isTrue();
+        assertThatThrownBy(() -> reindexador.retirar("recetas-v1")).isInstanceOf(IllegalStateException.class);
     }
 
     @Test

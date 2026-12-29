@@ -247,7 +247,7 @@ curl -sS -u "elastic:$ELASTIC_PASSWORD" -H 'Content-Type: application/json' \\
         return [caja(20, 50, 130, 52, 'motor=auto', [], 'client'), flecha(f, 'M152 76 H196'),
                 caja(200, 50, 150, 52, 'Elasticsearch', [], 'db'),
                 flecha(f, 'M352 66 L456 40', 'responde', 392, 40),
-                flecha(f, 'M352 86 L456 118', 'red, plazo, 5xx, 429, 404', 420, 140),
+                flecha(f, 'M352 86 L456 118', 'red, plazo, 5xx, 429, 404', 380, 146),
                 caja(460, 14, 130, 52, 'motor: es', [], cls='dg-ok'),
                 caja(460, 96, 150, 52, 'PostgreSQL', [], 'db'), flecha(f, 'M612 122 H636'),
                 caja(640, 96, 110, 52, 'degradado', ['true'], cls='dg-warnbox')]

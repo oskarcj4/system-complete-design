@@ -43,7 +43,11 @@ public class Reindexador {
         administrador.moverAlias(nombre);
     }
 
+    /** El activo no se retira: las búsquedas se quedarían sin alias. Activa otro primero. */
     public void retirar(String nombre) throws IOException {
+        if (administrador.activo(nombre)) {
+            throw new IllegalStateException(nombre + " es el índice activo: activa otro antes de retirarlo");
+        }
         destinos.quitar(nombre);
         administrador.borrar(nombre);
     }

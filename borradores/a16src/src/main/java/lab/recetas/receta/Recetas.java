@@ -80,8 +80,8 @@ public class Recetas {
 
     /** Un tramo del relleno: las siguientes después de 'desde', en orden de id. */
     public List<Receta> tramo(long desde, long hasta, int limite) {
-        return jdbc.sql("SELECT " + COLUMNAS + """
-                         FROM recetas WHERE id > :desde AND id <= :hasta ORDER BY id LIMIT :limite""")
+        return jdbc.sql("SELECT " + COLUMNAS
+                        + " FROM recetas WHERE id > :desde AND id <= :hasta ORDER BY id LIMIT :limite")
                 .param("desde", desde)
                 .param("hasta", hasta)
                 .param("limite", limite)

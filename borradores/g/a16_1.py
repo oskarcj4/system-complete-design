@@ -56,7 +56,7 @@ def parte():
         ('GET', '/admin/estado', 'Índices, cola pendiente y eventos muertos.', '200, 401'),
         ('POST', '/admin/indices', 'Crea un índice nuevo y lo rellena.', '200, 401, 409, 503'),
         ('POST', '/admin/indices/{n}/activar', 'Mueve el alias.', '204, 409'),
-        ('DELETE', '/admin/indices/{n}', 'Deja de escribir en un índice y lo borra.', '204'),
+        ('DELETE', '/admin/indices/{n}', 'Deja de escribir en un índice y lo borra. El activo no se puede retirar.', '204, 409'),
         ('POST', '/admin/reintentar', 'Reencola lo que agotó sus intentos.', '200'),
     ]
     a(tabla(['Método y ruta', 'Qué hace', 'Respuestas'],

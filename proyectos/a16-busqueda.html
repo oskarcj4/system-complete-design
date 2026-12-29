@@ -109,7 +109,7 @@
 <tr><td><span class="ep-method" data-m="GET">GET</span><code>/admin/estado</code></td><td>Índices, cola pendiente y eventos muertos.</td><td>200, 401</td></tr>
 <tr><td><span class="ep-method" data-m="POST">POST</span><code>/admin/indices</code></td><td>Crea un índice nuevo y lo rellena.</td><td>200, 401, 409, 503</td></tr>
 <tr><td><span class="ep-method" data-m="POST">POST</span><code>/admin/indices/{n}/activar</code></td><td>Mueve el alias.</td><td>204, 409</td></tr>
-<tr><td><span class="ep-method" data-m="DELETE">DELETE</span><code>/admin/indices/{n}</code></td><td>Deja de escribir en un índice y lo borra.</td><td>204</td></tr>
+<tr><td><span class="ep-method" data-m="DELETE">DELETE</span><code>/admin/indices/{n}</code></td><td>Deja de escribir en un índice y lo borra. El activo no se puede retirar.</td><td>204, 409</td></tr>
 <tr><td><span class="ep-method" data-m="POST">POST</span><code>/admin/reintentar</code></td><td>Reencola lo que agotó sus intentos.</td><td>200</td></tr>
 </tbody>
 </table>
@@ -685,8 +685,8 @@ public class Recetas {
 
     /** Un tramo del relleno: las siguientes después de 'desde', en orden de id. */
     public List&lt;Receta&gt; tramo(long desde, long hasta, int limite) {
-        return jdbc.sql("SELECT " + COLUMNAS + """
-                         FROM recetas WHERE id &gt; :desde AND id &lt;= :hasta ORDER BY id LIMIT :limite""")
+        return jdbc.sql("SELECT " + COLUMNAS
+                        + " FROM recetas WHERE id &gt; :desde AND id &lt;= :hasta ORDER BY id LIMIT :limite")
                 .param("desde", desde)
                 .param("hasta", hasta)
                 .param("limite", limite)
@@ -1204,6 +1204,11 @@ public class Administrador {
                 .actions(a -&gt; a.add(ad -&gt; ad.index(nuevo).alias(BuscadorElastic.ALIAS))));
     }
 
+    /** ¿Es el índice al que apunta el alias? */
+    public boolean activo(String nombre) throws IOException {
+        return es.indices().existsAlias(e -&gt; e.index(nombre).name(BuscadorElastic.ALIAS)).value();
+    }
+
     public void refrescar(String nombre) throws IOException {
         es.indices().refresh(r -&gt; r.index(nombre));
     }
@@ -1579,7 +1584,7 @@ public class Relay {
 <path class="dg-edge" d="M152 76 H196" marker-end="url(#fa1613a)"/>
 <rect class="dg-layer" style="--c: var(--l-db)" x="200" y="50" width="150" height="52" rx="8"/><text class="dg-label" x="275.0" y="72" text-anchor="middle">Elasticsearch</text>
 <path class="dg-edge" d="M352 66 L456 40" marker-end="url(#fa1613a)"/><text class="dg-tiny" x="392" y="40" text-anchor="middle">responde</text>
-<path class="dg-edge" d="M352 86 L456 118" marker-end="url(#fa1613a)"/><text class="dg-tiny" x="420" y="140" text-anchor="middle">red, plazo, 5xx, 429, 404</text>
+<path class="dg-edge" d="M352 86 L456 118" marker-end="url(#fa1613a)"/><text class="dg-tiny" x="380" y="146" text-anchor="middle">red, plazo, 5xx, 429, 404</text>
 <rect class="dg-ok" x="460" y="14" width="130" height="52" rx="8"/><text class="dg-label" x="525.0" y="36" text-anchor="middle">motor: es</text>
 <rect class="dg-layer" style="--c: var(--l-db)" x="460" y="96" width="150" height="52" rx="8"/><text class="dg-label" x="535.0" y="118" text-anchor="middle">PostgreSQL</text>
 <path class="dg-edge" d="M612 122 H636" marker-end="url(#fa1613a)"/>
@@ -2064,7 +2069,11 @@ public class Reindexador {
         administrador.moverAlias(nombre);
     }
 
+    /** El activo no se retira: las búsquedas se quedarían sin alias. Activa otro primero. */
     public void retirar(String nombre) throws IOException {
+        if (administrador.activo(nombre)) {
+            throw new IllegalStateException(nombre + " es el índice activo: activa otro antes de retirarlo");
+        }
         destinos.quitar(nombre);
         administrador.borrar(nombre);
     }
@@ -2476,7 +2485,8 @@ class ReindexadoTest extends Integracion {
         reindexador.construir("recetas-v2", "recetas-v2");
         reindexador.activar("recetas-v2");
         reindexador.activar("recetas-v1");
-        assertThat(es.indices().existsAlias(e -&gt; e.index("recetas-v1").name("recetas")).value()).isTrue();
+        assertThat(administrador.activo("recetas-v1")).isTrue();
+        assertThatThrownBy(() -&gt; reindexador.retirar("recetas-v1")).isInstanceOf(IllegalStateException.class);
     }
 
     @Test

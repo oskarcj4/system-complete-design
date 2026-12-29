@@ -41,6 +41,11 @@ public class Administrador {
                 .actions(a -> a.add(ad -> ad.index(nuevo).alias(BuscadorElastic.ALIAS))));
     }
 
+    /** ¿Es el índice al que apunta el alias? */
+    public boolean activo(String nombre) throws IOException {
+        return es.indices().existsAlias(e -> e.index(nombre).name(BuscadorElastic.ALIAS)).value();
+    }
+
     public void refrescar(String nombre) throws IOException {
         es.indices().refresh(r -> r.index(nombre));
     }
