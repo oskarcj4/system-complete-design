@@ -341,6 +341,14 @@ Una **lámina** (como las de un atlas de anatomía) es una figura fija con marca
 - Cada definición termina con el enlace a la sección que lo explica a fondo. Los términos con glosario llevan `dfn` en esa sección, no en la clave.
 - Las marcas no tapan texto: ubícalas en una esquina de la caja que señalan.
 
+### Lámina Tinycharts (en prueba)
+
+Una escena dibujada a mano e interactiva, hecha con la skill `tinycharts` de April Zhu. Hoy solo hay una: `laminas/grpc-cocina.html`, incrustada con un `<iframe>` en `figure.figure.lamina` de M02 (`#grpc-balanceo`). No reemplaces otras figuras sin que el usuario lo pida.
+
+- La fuente va en `borradores/laminas/` (`.js`, `.mmd`, `.check.mjs`) y se construye con `python borradores/laminas/construye.py <clave> "<título>" laminas/<nombre>.html`, que quita Google Fonts. Necesita la skill instalada.
+- La skill pide un tema cotidiano, así que la lámina lleva una analogía y al lado va una figura SVG normal con los nombres reales.
+- Conserva los créditos. La licencia gratuita es para uso personal: prohíbe el uso comercial y redistribuir la skill o sus láminas.
+
 ### Pasos, pestañas, ADR
 
 ```html
@@ -914,6 +922,9 @@ ia-system-desing
 │               sim-vision.js
 │               sim-voice.js
 │               sim-web.js
+│
+├───laminas
+│       grpc-cocina.html
 │
 ├───maps
 │       chatgpt.html
