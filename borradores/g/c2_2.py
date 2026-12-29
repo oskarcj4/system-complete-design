@@ -218,7 +218,8 @@ flowfig('Orden de arranque', 'Compilar el jar, crear .env, levantar compose y ab
 add(F('scripts/lib.sh', 'scripts/limpiar.sh', 'scripts/subir-foto.sh'))
 run('mvn -q -DskipTests package\ncp .env.example .env        # y cambia los dos valores\n'
     'docker compose up -d --build --wait\ndocker compose ps')
-p('Todos los servicios tienen que aparecer como <code>healthy</code>. Abre <code>http://localhost:8080</code> y entra '
+p('Sin <code>.env</code>, Compose avisa que las variables no están y la aplicación se niega a arrancar. '
+  'Todos los servicios tienen que aparecer como <code>healthy</code>. Abre <code>http://localhost:8080</code> y entra '
   'como <code>ana</code> con la contraseña de <code>.env</code>. Para una foto, con cualquier JPEG tuyo de menos de '
   '2 MiB: <code>scripts/subir-foto.sh 1 pizza.jpg</code> tiene que imprimir <code>201</code> y, con el vencimiento '
   'alargado, <code>403</code>.')

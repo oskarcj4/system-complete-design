@@ -9,6 +9,14 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public record AppProps(String instance, String labPassword, String publicUrl, boolean background,
                        Catalog catalog, Files files, Dispatch dispatch, Payments payments) {
 
+    /** Sin .env, Compose pasa los dos secretos vacíos: la aplicación no arranca con eso. */
+    public AppProps {
+        if (labPassword == null || labPassword.isBlank() || files == null || files.signingKey() == null
+                || files.signingKey().isBlank()) {
+            throw new IllegalStateException("Faltan LAB_PASSWORD o FILES_SIGNING_KEY: copia .env.example como .env");
+        }
+    }
+
     public record Catalog(Duration cacheTtl) {
     }
 
