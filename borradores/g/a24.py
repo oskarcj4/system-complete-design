@@ -70,7 +70,7 @@ b.append(h2('endpoints', 'Los endpoints'))
 ep = lambda m, r: f'<span class="ep-method" data-m="{m}">{m}</span><code>{r}</code>'
 b.append('<div class="table-wrap">\n<table class="t pj-ep">\n<thead><tr><th>Método y ruta</th><th>Qué hace</th><th>Respuestas</th></tr></thead>\n<tbody>\n' + ''.join(
     f'<tr><td>{ep(m, r)}</td><td>{q}</td><td>{c}</td></tr>\n' for m, r, q, c in [
-        ('POST', '/api/users', 'Crea una cuenta y devuelve su id.', '201, 409'),
+        ('POST', '/api/users', 'Crea una cuenta y devuelve su id.', '201, 400, 409'),
         ('POST', '/api/tweets', 'Publica. El reparto ocurre después.', '201, 400, 404, 503'),
         ('GET', '/api/tweets/{id}', 'Un tweet con sus likes.', '200, 404'),
         ('DELETE', '/api/tweets/{id}', 'Borra un tweet propio.', '204, 404'),
