@@ -235,7 +235,7 @@ SD.data.projects = {
   mlTracks: [
     {
       id: 'ml', label: 'ML System Design', title: 'Sistemas de recomendación, construidos', line: '--line-p6',
-      intro: 'Una guía por idea de la Parte VI, en Python y con datos públicos: la línea base, dos algoritmos para recomendar productos, la recuperación vectorial, un ranker, amigos con un grafo, exploración, experimentos y un feed completo. Cada una se mide contra lo más popular. Publicadas ML00 a ML05; las demás, próximamente.',
+      intro: 'Una guía por idea de la Parte VI, en Python y con datos públicos: la línea base, dos algoritmos para recomendar productos, la recuperación vectorial, un ranker, amigos con un grafo, exploración, experimentos y un feed completo. Cada una se mide contra lo más popular. Publicadas ML00 a ML06; las demás, próximamente.',
       items: [
         { id: 'ml00', num: 'ML00', title: 'El laboratorio de recomendación', tier: 'core', status: 'ready', href: 'proyectos/ml00-laboratorio.html', repo: '', repoName: 'ml00-laboratorio', mods: ['m42', 'm43'], front: false,
           excuse: 'Antes del primer algoritmo, el lugar donde vas a medir todos.',
@@ -261,10 +261,10 @@ SD.data.projects = {
           excuse: 'Ordenar los candidatos con lo que sabías en ese momento, y nada más.',
           learn: 'Features de MovieLens calculadas con lo que se sabía en cada instante, con un ASOF JOIN en DuckDB; LightGBM binario contra LambdaMART, calibración isotónica, NDCG contra la línea base de ML01, una API que calcula las features igual que el lote, y tres fallas provocadas: una feature con fuga, el skew de zona horaria y los grupos desordenados.',
           stack: ['Python 3.13', 'LightGBM', 'DuckDB', 'scikit-learn', 'FastAPI'] },
-        { id: 'ml06', num: 'ML06', title: 'Personas que quizás conozcas, con Neo4j', tier: 'core', status: 'proposed', repo: '', mods: ['m48'], front: false,
+        { id: 'ml06', num: 'ML06', title: 'Personas que quizás conozcas, con Neo4j', tier: 'core', status: 'ready', href: 'proyectos/ml06-neo4j.html', repo: '', repoName: 'ml06-neo4j', mods: ['m48'], front: false,
           excuse: 'Amigos de amigos, sin revelar lo que no debes.',
-          learn: 'Próximamente. Un grafo social en Neo4j, Cypher para vecinos comunes y Adamic-Adar, PageRank personalizado con Graph Data Science, tope del segundo salto, evaluación ocultando aristas, la misma consulta con listas en Redis y filtros de privacidad probados.',
-          stack: ['Neo4j', 'Cypher', 'Graph Data Science', 'Redis'] },
+          learn: 'Un grafo social en Neo4j con Graph Data Science, sobre ego-Facebook y un grafo sintético: vecinos comunes, Jaccard y Adamic-Adar en Cypher, PageRank personalizado, el tope del segundo salto, la evaluación escondiendo una de cada diez amistades, la misma consulta con listas en Redis y filtros de privacidad probados.',
+          stack: ['Python 3.13', 'Neo4j', 'Cypher', 'Graph Data Science', 'Redis', 'FastAPI'] },
         { id: 'ml07', num: 'ML07', title: 'Explorar con bandits', tier: 'core', status: 'proposed', repo: '', mods: ['m47'], front: false,
           excuse: 'Cien videos nuevos y pocas impresiones para probarlos.',
           learn: 'Próximamente. Un simulador de clics con epsilon-greedy, UCB y Thompson, el regret con varias semillas, un bandit contextual y el bucle de retroalimentación reproducido con y sin exploración.',
