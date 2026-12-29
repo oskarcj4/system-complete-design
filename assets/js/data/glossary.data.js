@@ -3552,5 +3552,27 @@ SD.defineGlossary([
   { id: 'tstzrange', term: 'tstzrange', en: 'Timestamp range with time zone', cat: 'datos', mods: ['m39'],
     deep: 'm39#rangos', aliases: [], noauto: true,
     short: 'Tipo de PostgreSQL que guarda un intervalo de tiempo con zona horaria, con inicio incluido y fin excluido; con el operador && y una restricción EXCLUDE evita citas que se solapan.',
-    related: ['exclusion-constraint'] }
+    related: ['exclusion-constraint'] },
+
+  /* ---------- A18: Kafka con reintentos y DLQ ---------- */
+  { id: 'kafka-particion', term: 'Partición de Kafka', en: 'Partition', cat: 'distribuidos', mods: ['m07'],
+    deep: 'm07#kafka', noauto: true,
+    short: 'Un trozo ordenado de un tópico. El orden solo se garantiza dentro de una partición, y la clave del evento decide a cuál va.',
+    related: ['consumer-group', 'offset'] },
+  { id: 'kafka-rebalanceo', term: 'Rebalanceo de consumidores', en: 'Consumer rebalance', cat: 'distribuidos', mods: ['m07'],
+    deep: 'm07#kafka', noauto: true,
+    short: 'El reparto nuevo de las particiones cuando un consumidor entra, sale o deja de responder.',
+    related: ['consumer-group'] },
+  { id: 'kafka-kraft', term: 'KRaft', en: 'Kafka Raft', cat: 'distribuidos', mods: ['m061', 'm07'],
+    deep: 'm061#consenso',
+    short: 'El modo en el que Kafka guarda sus metadatos en un log propio replicado con Raft, sin ZooKeeper.',
+    related: ['raft'] },
+  { id: 'kafka-productor-idempotente', term: 'Productor idempotente', en: 'Idempotent producer', cat: 'distribuidos', mods: ['m21', 'm07'],
+    deep: 'm21#dedupe',
+    short: 'Un productor que numera sus lotes para que el broker descarte los que llegan repetidos por un reintento. No evita que el consumidor procese dos veces.',
+    related: ['idempotencia'] },
+  { id: 'kafka-retencion', term: 'Retención de un tópico', en: 'Retention', cat: 'distribuidos', mods: ['m07'],
+    deep: 'm07#dlq', noauto: true,
+    short: 'Cuánto tiempo, o cuántos bytes, conserva un tópico sus eventos antes de borrarlos, aunque nadie los haya leído.',
+    related: ['consumer-lag', 'offset'] }
 ]);
