@@ -1,0 +1,2729 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A17. Lo que está cerca</title>
+<meta name="description" content="Repartidores y lugares cerca de ti: PostGIS con geography e índice GiST, los k más cercanos con <->, ST_DWithin, geocercas, posiciones en vivo en Redis GEO sin repartidores fantasma, historial escrito en lotes y la versión con un escritor por partición.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/css/tokens.css">
+<link rel="stylesheet" href="../assets/css/layout.css">
+<link rel="stylesheet" href="../assets/css/components.css">
+<link rel="stylesheet" href="../assets/css/projects.css">
+</head>
+<body data-root="../" data-project="a17" class="page-guide">
+<a class="skip-link" href="#contenido">Saltar al contenido</a>
+
+<header class="topbar">
+  <button class="menu-btn" type="button" aria-expanded="false" aria-controls="ruta" aria-label="Abrir la lista de proyectos"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.8"/></svg>Ruta</button>
+  <button class="side-toggle" type="button" aria-controls="ruta" aria-pressed="false" aria-label="Ocultar la barra lateral" title="Ocultar o mostrar la barra lateral"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="1.5" y="2.5" width="15" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.5 2.5v13" stroke="currentColor" stroke-width="1.5"/></svg></button>
+  <a class="brand" href="../index.html">
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path class="bm-line" d="M5 20 L13 12 L21 6" fill="none" stroke-width="2.5" stroke-linecap="round"/><circle class="bm-a" cx="5" cy="20" r="3.5"/><circle class="bm-b" cx="13" cy="12" r="3.2" stroke-width="2.4"/><circle class="bm-c" cx="21" cy="6" r="3.2" stroke-width="2.4"/></svg>
+    <span class="brand-label">Diseño de sistemas reales</span>
+  </a>
+  <nav class="topnav" aria-label="Principal">
+    <a href="../index.html">Curso</a>
+    <a href="../proyectos.html" aria-current="page">Proyectos</a>
+    <a href="../glosario.html">Glosario</a>
+    <span class="top-progress" data-top-progress></span>
+  </nav>
+</header>
+
+<div class="shell">
+  <aside class="sidebar" id="ruta" aria-label="Proyectos">
+    <nav data-project-route></nav>
+  </aside>
+
+  <main class="main" id="contenido">
+    <article class="content">
+
+      <header class="title-block">
+        <h1>Lo que está cerca</h1>
+        <p class="lead">Vas a responder tres preguntas sobre un mapa: qué lugares tengo cerca, en qué zona estoy y qué repartidor está a mano ahora mismo. Las dos primeras son de PostGIS. La tercera cambia cada dos segundos, así que vive en Redis y llega a PostgreSQL en lotes. En el camino vas a mandar las coordenadas al revés, a dejar un repartidor fantasma, a apagar Redis y a perder un lote a propósito.</p>
+        <dl class="tb-grid">
+          <div><dt>Proyecto</dt><dd>A17</dd></div>
+          <div><dt>Plan</dt><dd>Bloque 4</dd></div>
+          <div><dt>Tiempo estimado</dt><dd>5 a 7 h</dd></div>
+          <div><dt>Módulos</dt><dd>M04, M05</dd></div>
+          <div><dt>Estado</dt><dd data-project-status="a17">Sin empezar</dd></div>
+        </dl>
+      </header>
+<section class="objectives" data-toc="skip" aria-labelledby="obj">
+<h2 class="plain" id="obj">Al terminar podrás</h2>
+<ul>
+<li>Guardar puntos y zonas con <code>geography</code>, sin confundir longitud con latitud, y responder en metros.</li>
+<li>Traer los <em>k</em> más cercanos con <code>&lt;-&gt;</code> y todo lo que hay en un radio con <code>ST_DWithin</code>, comprobando con <code>EXPLAIN</code> que se usa el índice GiST.</li>
+<li>Decidir en qué zona cae un punto con <code>ST_Covers</code>, y saber por qué no <code>ST_Contains</code>.</li>
+<li>Llevar posiciones que cambian cada dos segundos a Redis GEO y sacar del mapa a quien dejó de reportar.</li>
+<li>Escribir el recorrido en PostgreSQL en lotes, idempotentes, y decir exactamente qué se pierde si el proceso muere.</li>
+</ul>
+</section>
+<h2 id="excusa">La excusa</h2>
+<p>Una app de pedidos necesita contestar "¿quién está cerca?". La pregunta tiene dos versiones que parecen iguales y no lo son. "¿Qué farmacias tengo cerca?" consulta datos que cambian pocas veces al año. "¿Qué repartidor tengo cerca?" consulta datos que cambian mientras la respuesta viaja. Si tratas las dos igual, o pagas una escritura en disco por cada paso de cada repartidor, o guardas en memoria algo que tenía que sobrevivir a un reinicio.</p>
+<p>Con 200 repartidores que reportan cada 2 segundos son 200 / 2 = 100 posiciones por segundo, unas 8&#8239;640&#8239;000 al día (100 × 86&#8239;400). Escritas de a una son 100 transacciones por segundo solo para guardar recorridos. Juntadas en un lote por segundo es una transacción por segundo con unas 100 filas.</p>
+<figure class="figure" data-arch>
+<div class="figure-frame">
+<svg viewBox="0 0 770 230" role="img" aria-labelledby="fa171t fa171d">
+<title id="fa171t">Las piezas de la guía</title>
+<desc id="fa171d">El cliente pide lo cercano y los repartidores mandan su posición a la aplicación. La aplicación guarda las posiciones de ahora en Redis y escribe en PostgreSQL con PostGIS a través de PgBouncer, en lotes.</desc>
+<defs><marker id="fa171a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<g data-part="cliente"><rect class="dg-layer" x="20" y="20" width="130" height="60" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="85" y="46" text-anchor="middle">cliente</text><text class="dg-tiny dg-mono" x="85" y="62" text-anchor="middle">curl</text></g>
+<g data-part="repartidores"><rect class="dg-layer" x="20" y="120" width="130" height="60" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="85" y="146" text-anchor="middle">repartidores</text><text class="dg-tiny dg-mono" x="85" y="162" text-anchor="middle">mover.sh</text></g>
+<g data-part="app"><rect class="dg-layer" x="240" y="62" width="170" height="76" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="325" y="96" text-anchor="middle">app</text><text class="dg-tiny dg-mono" x="325" y="112" text-anchor="middle">Spring Boot</text></g>
+<g data-part="redis"><rect class="dg-layer" x="520" y="20" width="230" height="60" rx="8" style="--c: var(--l-cache)"/><text class="dg-label" x="635" y="46" text-anchor="middle">Redis 8.10</text><text class="dg-tiny dg-mono" x="635" y="62" text-anchor="middle">drivers:geo, drivers:seen</text></g>
+<g data-part="pgbouncer"><rect class="dg-layer" x="520" y="122" width="90" height="60" rx="8" style="--c: var(--l-queue)"/><text class="dg-label" x="565" y="148" text-anchor="middle">PgBouncer</text><text class="dg-tiny dg-mono" x="565" y="164" text-anchor="middle">pool</text></g>
+<g data-part="postgres"><rect class="dg-layer" x="660" y="122" width="90" height="60" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="705" y="148" text-anchor="middle">PostGIS</text><text class="dg-tiny dg-mono" x="705" y="164" text-anchor="middle">PG 18</text></g>
+<path class="dg-edge" d="M152 50 H196 V84 H236" marker-end="url(#fa171a)"/>
+<text class="dg-tiny" x="196" y="40" text-anchor="middle">GET cercanos</text>
+<path class="dg-edge" d="M152 150 H196 V118 H236" marker-end="url(#fa171a)"/>
+<text class="dg-tiny" x="196" y="172" text-anchor="middle">PUT posición</text>
+<path class="dg-edge" d="M412 84 H464 V50 H516" marker-end="url(#fa171a)"/>
+<text class="dg-tiny" x="464" y="40" text-anchor="middle">Lua: GEO</text>
+<path class="dg-edge" d="M412 116 H464 V152 H516" marker-end="url(#fa171a)"/>
+<text class="dg-tiny" x="464" y="172" text-anchor="middle">SQL, lotes</text>
+<path class="dg-edge" d="M612 152 H656" marker-end="url(#fa171a)"/>
+<text class="dg-small" x="385" y="214" text-anchor="middle">La app guarda el lote en memoria hasta 1 s antes de escribirlo.</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.1.</b> Dos ritmos distintos sobre el mismo mapa. Los lugares y las zonas casi no cambian y se consultan en PostGIS. Las posiciones cambian cada dos segundos: la de ahora va a Redis y el recorrido llega a PostgreSQL en lotes.</figcaption>
+</figure>
+<p>Y la consulta de los más cercanos, escrita como sale primero, mide la distancia a todo lo que hay en la tabla antes de quedarse con cinco filas. Un <dfn data-term="btree">B-tree</dfn> no ayuda: ordena en una dimensión, y la cercanía en un mapa tiene dos (<a href="../modules/m05-bases-de-datos.html#indices-tipos">tipos de índice, en M05</a>).</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 180" role="img" aria-labelledby="fa172t fa172d">
+<title id="fa172t">La consulta ingenua y la que usa el índice</title>
+<desc id="fa172d">A la izquierda, ordenar por ST_Distance calcula la distancia a todas las filas. A la derecha, ordenar con el operador de distancia recorre el índice GiST y se detiene al juntar k filas.</desc>
+<defs><marker id="fa172a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-group" x="20" y="24" text-anchor="start">Sin índice espacial</text>
+<rect class="dg-warnbox" x="20" y="36" width="350" height="128" rx="8"/>
+<text class="dg-tiny dg-mono" x="36" y="62" text-anchor="start">ORDER BY ST_Distance(pos, punto) LIMIT 5</text>
+<text class="dg-small" x="36" y="88" text-anchor="start">calcula la distancia a las 20 000 filas,</text>
+<text class="dg-small" x="36" y="108" text-anchor="start">las ordena y tira 19 995.</text>
+<text class="dg-small" x="36" y="142" text-anchor="start">El costo crece con la tabla.</text>
+<text class="dg-group" x="400" y="24" text-anchor="start">Con GiST y el operador &lt;-&gt;</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="400" y="36" width="350" height="128" rx="8"/>
+<text class="dg-tiny dg-mono" x="416" y="62" text-anchor="start">ORDER BY pos &lt;-&gt; punto LIMIT 5</text>
+<text class="dg-small" x="416" y="88" text-anchor="start">recorre el árbol desde las cajas más</text>
+<text class="dg-small" x="416" y="108" text-anchor="start">cercanas y para al tener 5 filas.</text>
+<text class="dg-small" x="416" y="142" text-anchor="start">El costo depende sobre todo de k.</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.2.</b> La misma pregunta escrita de dos formas. El resultado es casi el mismo; lo que se lee para llegar a él, no.</figcaption>
+</figure>
+<h2 id="endpoints">Los endpoints</h2>
+<div class="table-wrap">
+<table class="t pj-ep">
+<thead><tr><th>Método y ruta</th><th>Qué hace</th><th>Quién contesta</th></tr></thead>
+<tbody>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/api/places/nearest</code></td><td>Los <em>k</em> lugares más cercanos.</td><td>PostGIS</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/api/places/within</code></td><td>Los lugares dentro de un radio en metros.</td><td>PostGIS</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/api/zones/at</code></td><td>En qué zonas cae un punto.</td><td>PostGIS</td></tr>
+<tr><td><span class="ep-method" data-m="PUT">PUT</span><code>/api/drivers/{id}/position</code></td><td>Un repartidor reporta dónde está.</td><td>Redis y el buffer</td></tr>
+<tr><td><span class="ep-method" data-m="DELETE">DELETE</span><code>/api/drivers/{id}/position</code></td><td>Un repartidor se desconecta.</td><td>Redis</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/api/drivers/nearby</code></td><td>Los repartidores activos en un radio.</td><td>Redis; si no contesta, PostGIS</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/api/drivers/{id}/track</code></td><td>Las últimas posiciones guardadas.</td><td>PostGIS</td></tr>
+<tr><td><span class="ep-method" data-m="GET">GET</span><code>/api/history/stats</code></td><td>Contadores del escritor por lotes.</td><td>La memoria de la app</td></tr>
+</tbody>
+</table>
+</div>
+<p>En todas las rutas, los parámetros se llaman <code>lat</code> y <code>lon</code>, con su nombre. El orden de las coordenadas es un detalle de la base y de Redis, no de quien llama.</p>
+<div class="endpoint">
+<div class="ep-head">
+<span class="ep-method" data-m="GET">GET</span>
+<code class="ep-path">/api/places/nearest?lat=4.65&lon=-74.06&k=3</code>
+</div>
+<p class="ep-desc">Ordena por distancia y devuelve los primeros <code>k</code> (1 a 50, por defecto 5). <code>/api/places/within</code> es igual, con <code>radius</code> en metros (1 a 5&#8239;000) y <code>limit</code> en lugar de <code>k</code>.</p>
+<div class="ep-body">
+<p class="ep-sec">Respuesta</p>
+<pre data-lang="json"><code>[{"id": …, "name": "Lugar …", "category": "farmacia", "meters": …},
+ {"id": …, "name": "Lugar …", "category": "tienda",   "meters": …}]</code></pre>
+<p class="ep-sec">Códigos de respuesta</p>
+<ul class="ep-responses">
+<li><span class="st st--2xx">200</span><span>Una lista, quizá vacía.</span></li>
+<li><span class="st st--4xx">400</span><span>Falta <code>lat</code> o <code>lon</code>, o algo fuera de rango.</span></li>
+<li><span class="st st--4xx">422</span><span>El punto cae fuera de la zona de servicio, que casi siempre significa coordenadas invertidas.</span></li>
+</ul>
+</div>
+</div>
+<div class="endpoint">
+<div class="ep-head">
+<span class="ep-method" data-m="PUT">PUT</span>
+<code class="ep-path">/api/drivers/{id}/position</code>
+</div>
+<p class="ep-desc">Guarda la posición de ahora en Redis y la mete en el buffer del historial. La hora la pone el servidor.</p>
+<div class="ep-body">
+<p class="ep-sec">Request</p>
+<pre data-lang="http"><code>PUT /api/drivers/7/position HTTP/1.1
+Host: localhost:8080
+Content-Type: application/json
+
+{"lat": 4.6501, "lon": -74.0602}</code></pre>
+<p class="ep-sec">Respuesta</p>
+<pre data-lang="json"><code>{"driverId": 7, "live": true, "history": true}</code></pre>
+<p class="ep-sec">Códigos de respuesta</p>
+<ul class="ep-responses">
+<li><span class="st st--2xx">202</span><span>Aceptada. <code>live</code> dice si quedó en Redis e <code>history</code>, si entró al buffer.</span></li>
+<li><span class="st st--4xx">400</span><span>Cuerpo inválido.</span></li>
+<li><span class="st st--4xx">422</span><span>Fuera de la zona de servicio.</span></li>
+<li><span class="st st--5xx">503</span><span>Ni Redis ni el buffer la aceptaron: el cliente puede reintentar con la siguiente posición.</span></li>
+</ul>
+</div>
+</div>
+<div class="endpoint">
+<div class="ep-head">
+<span class="ep-method" data-m="GET">GET</span>
+<code class="ep-path">/api/drivers/nearby?lat=4.65&lon=-74.06&radius=1000&limit=10</code>
+</div>
+<p class="ep-desc">Los repartidores que reportaron en los últimos 15 segundos, del más cercano al más lejano. <code>source</code> dice de dónde salió la respuesta.</p>
+<div class="ep-body">
+<p class="ep-sec">Respuesta</p>
+<pre data-lang="json"><code>{"source": "redis", "drivers": [{"driverId": 7, "meters": …}, {"driverId": 31, "meters": …}]}</code></pre>
+<p class="ep-sec">Códigos de respuesta</p>
+<ul class="ep-responses">
+<li><span class="st st--2xx">200</span><span>Con <code>source: "postgres"</code> si Redis no contestó.</span></li>
+<li><span class="st st--4xx">422</span><span>Fuera de la zona de servicio.</span></li>
+</ul>
+</div>
+</div>
+<h2 id="dependencias">Dependencias</h2>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th>Dependencia</th><th>Para qué</th></tr></thead>
+<tbody>
+<tr><td><code>spring-boot-starter-webmvc</code>, <code>spring-boot-starter-validation</code></td><td>La API, <code>@DecimalMin</code> y <code>@Max</code> en coordenadas y radios, y los errores con ProblemDetail.</td></tr>
+<tr><td><code>spring-boot-starter-jdbc</code>, <code>spring-boot-starter-flyway</code>, <code>flyway-database-postgresql</code>, <code>postgresql</code></td><td><code>JdbcClient</code> y <code>JdbcTemplate.batchUpdate</code> sobre SQL escrito a mano. Las funciones de PostGIS viven en el SQL: no hace falta ninguna librería espacial en Java.</td></tr>
+<tr><td><code>spring-boot-starter-data-redis</code></td><td><code>StringRedisTemplate</code> sobre Lettuce: tres scripts de Lua y los conjuntos ordenados.</td></tr>
+<tr><td><code>spring-boot-starter-webmvc-test</code>, <code>spring-boot-testcontainers</code>, <code>testcontainers-postgresql</code> (test)</td><td>MockMvc y un PostGIS y un Redis de verdad. El Redis es un <code>GenericContainer</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<aside class="callout callout--tradeoff">
+<p class="callout-label">Trade-off</p>
+<p>Sin Hibernate Spatial ni JTS. Con ellos tendrías tipos <code>Point</code> en Java y consultas en JPQL; a cambio, el operador <code>&lt;-&gt;</code> y los <code>::geography</code> quedarían escondidos detrás de una capa, y son justo lo que esta guía quiere que veas.</p>
+</aside>
+<p>Versiones verificadas el 28 de diciembre de 2026 en Maven Central, Docker Hub y el repositorio de cada imagen <span class="badge badge--doc">Documentado</span>: Spring Boot 4.1.4 (la línea 4.1 de las demás guías; ya existe la 4.2, que no se usa aquí), que fija Testcontainers 2.0.5, el driver de PostgreSQL 42.7.15 y Flyway 12.4.0; <code>postgis/postgis:18-3.7</code> (PostgreSQL 18 con PostGIS 3.7), <code>redis:8.10</code>, <code>edoburu/pgbouncer:v1.26.2-p0</code> y <code>eclipse-temurin:25-jre</code>. La imagen de PostGIS se publica solo para <code>amd64</code> <span class="badge badge--doc">Documentado</span>: en una Mac con chip ARM corre emulada y más lenta.</p>
+<details class="solution" data-toc="skip">
+<summary>Ver el pom.xml completo</summary>
+<div class="solution-body">
+<pre data-lang="xml" data-file="pom.xml"><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd"&gt;
+  &lt;modelVersion&gt;4.0.0&lt;/modelVersion&gt;
+
+  &lt;parent&gt;
+    &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+    &lt;artifactId&gt;spring-boot-starter-parent&lt;/artifactId&gt;
+    &lt;version&gt;4.1.4&lt;/version&gt;
+    &lt;relativePath/&gt;
+  &lt;/parent&gt;
+
+  &lt;groupId&gt;lab&lt;/groupId&gt;
+  &lt;artifactId&gt;cerca&lt;/artifactId&gt;
+  &lt;version&gt;0.1.0&lt;/version&gt;
+
+  &lt;properties&gt;
+    &lt;java.version&gt;25&lt;/java.version&gt;
+  &lt;/properties&gt;
+
+  &lt;dependencies&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-webmvc&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-validation&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-jdbc&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-flyway&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.flywaydb&lt;/groupId&gt;
+      &lt;artifactId&gt;flyway-database-postgresql&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.postgresql&lt;/groupId&gt;
+      &lt;artifactId&gt;postgresql&lt;/artifactId&gt;
+      &lt;scope&gt;runtime&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-data-redis&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-starter-webmvc-test&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-boot-testcontainers&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.testcontainers&lt;/groupId&gt;
+      &lt;artifactId&gt;testcontainers-postgresql&lt;/artifactId&gt;
+      &lt;scope&gt;test&lt;/scope&gt;
+    &lt;/dependency&gt;
+  &lt;/dependencies&gt;
+
+  &lt;build&gt;
+    &lt;plugins&gt;
+      &lt;plugin&gt;
+        &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
+        &lt;artifactId&gt;spring-boot-maven-plugin&lt;/artifactId&gt;
+      &lt;/plugin&gt;
+    &lt;/plugins&gt;
+  &lt;/build&gt;
+&lt;/project&gt;</code></pre>
+</div>
+</details>
+<h2 id="infraestructura">La infraestructura</h2>
+<p>Todo corre en Docker Compose: hace falta Java 25, Maven y Docker. Crea el proyecto con Spring Initializr, como en <a href="a00-laboratorio.html">A00</a>, y reemplaza el pom por el de arriba. Los scripts son de shell: en Windows, córrelos en Git Bash. Así queda el proyecto:</p>
+<pre data-lang="bash"><code>a17-cerca/
+├── pom.xml, compose.yaml, Dockerfile, .gitignore, .gitattributes
+├── src/main/java/lab/cerca/   CercaApplication, AppProps
+│   ├── geo/                   GeoPoint, ServiceArea, OutOfAreaException
+│   ├── places/                NearbyPlace, Zone, PlaceRepository, PlaceController
+│   ├── drivers/               LiveDrivers, GhostSweeper, DriverRepository, DriverService,
+│   │                          DriverController, Nearby, NearbyDriver, TrackPoint, Accepted
+│   ├── history/               Position, PositionWriter, PositionStore, BatchWriter,
+│   │                          ParallelBatchWriter, HistoryConfig
+│   └── web/                   ApiErrors, HealthController
+├── src/main/resources/        application.yaml, db/migration/V1 y V2, redis/*.lua
+├── src/test/java/lab/cerca/   IntegrationTest, TestcontainersConfig, MutableClock y las pruebas
+└── scripts/                   psql.sh, sembrar.sql, mover.sh</code></pre>
+<pre data-lang="yaml" data-file="compose.yaml"><code># El laboratorio de "lo que está cerca": la base con PostGIS, su pooler, Redis y la aplicación.
+# Todos los puertos quedan en 127.0.0.1: nada de esto se ve desde la red.
+# Sin restart: un proceso que se detiene en un experimento queda detenido hasta que lo vuelvas a arrancar.
+name: a17-cerca
+
+services:
+  postgres:
+    image: postgis/postgis:18-3.7
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+    ports:
+      - "127.0.0.1:5436:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      # Por TCP: durante la inicialización, el servidor temporal solo escucha en el socket local.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U app -d app"]
+      interval: 2s
+      retries: 60
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.2-p0
+    environment:
+      DATABASE_URL: postgres://app:app@postgres:5432/app
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      DEFAULT_POOL_SIZE: 10
+      MAX_CLIENT_CONN: 200
+    ports:
+      - "127.0.0.1:6436:5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432"]
+      interval: 2s
+      retries: 30
+
+  # Solo posiciones que se rehacen solas en segundos: sin RDB ni AOF.
+  redis:
+    image: redis:8.10
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:6386:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  app:
+    build: .
+    environment:
+      DB_URL: jdbc:postgresql://pgbouncer:5432/app
+      FLYWAY_URL: jdbc:postgresql://postgres:5432/app
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      SERVICE_AREA_CHECK: ${SERVICE_AREA_CHECK:-true}
+      GHOST_FILTER: ${GHOST_FILTER:-true}
+      DRIVER_TTL: ${DRIVER_TTL:-15s}
+      BATCH_SIZE: ${BATCH_SIZE:-500}
+      FLUSH_EVERY: ${FLUSH_EVERY:-1s}
+      HISTORY_WRITER: ${HISTORY_WRITER:-single}
+      HISTORY_THREADS: ${HISTORY_THREADS:-4}
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # docker compose stop manda SIGTERM y espera esto antes de matar: tiempo para vaciar el buffer.
+    stop_grace_period: 30s
+    healthcheck:
+      # La imagen no trae curl: bash abre el puerto y lee la primera línea de la respuesta.
+      test: ["CMD", "bash", "-c", "exec 3&lt;&gt;/dev/tcp/127.0.0.1/8080 &amp;&amp; printf 'GET /health HTTP/1.0\\r\\n\\r\\n' &gt;&amp;3 &amp;&amp; head -n 1 &lt;&amp;3 | grep -q ' 200'"]
+      interval: 3s
+      retries: 40
+
+volumes:
+  pgdata:</code></pre>
+<dl class="pj-why">
+<div><dt>Puertos solo en 127.0.0.1</dt><dd>Docker publica en todas las interfaces si no le dices otra cosa. Con el prefijo, ninguna otra máquina de tu red llega a la base ni a Redis. Las contraseñas <code>app</code> son de laboratorio y solo tienen sentido así.</dd></div>
+<div><dt>Un healthcheck por servicio</dt><dd>La app espera a PgBouncer y a Redis, y PgBouncer a PostgreSQL. El de PostgreSQL pregunta por TCP porque la imagen arranca un servidor temporal, solo por socket, mientras crea las extensiones.</dd></div>
+<div><dt>El volumen en /var/lib/postgresql</dt><dd>Desde PostgreSQL 18 la imagen oficial declara ahí el volumen, no en <code>/var/lib/postgresql/data</code> <span class="badge badge--doc">Documentado</span>.</dd></div>
+<div><dt>Redis sin persistencia</dt><dd>Guarda dónde está cada repartidor ahora. Si se reinicia, vuelve a llenarse con la siguiente ronda de reportes; guardar en disco una foto vieja solo agregaría fantasmas.</dd></div>
+</dl>
+<pre data-lang="dockerfile" data-file="Dockerfile"><code>FROM eclipse-temurin:25-jre
+WORKDIR /app
+COPY target/cerca-0.1.0.jar app.jar
+# exec: la JVM recibe el SIGTERM de docker compose stop directamente, sin un shell en medio.
+ENTRYPOINT ["java", "-jar", "app.jar"]</code></pre>
+<pre data-lang="bash" data-file=".gitignore"><code>target/</code></pre>
+<pre data-lang="bash" data-file=".gitattributes"><code>*.sh text eol=lf</code></pre>
+<p><code>.gitattributes</code> evita que Git en Windows convierta los finales de línea de los scripts: dentro de Linux, un <code>\r</code> al final de cada línea los rompe.</p>
+<pre data-lang="yaml" data-file="src/main/resources/application.yaml"><code>spring:
+  application:
+    name: cerca
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:6436/app}
+    username: ${DB_USER:app}
+    password: ${DB_PASSWORD:app}
+    hikari:
+      maximum-pool-size: 10
+      # En milisegundos: sin conexión en 3 s, falla en lugar de colgarse medio minuto.
+      connection-timeout: 3000
+  flyway:
+    # Las migraciones van directo a PostgreSQL, sin pasar por PgBouncer.
+    url: ${FLYWAY_URL:jdbc:postgresql://localhost:5436/app}
+    user: ${DB_USER:app}
+    password: ${DB_PASSWORD:app}
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6386}
+      # Un Redis caído tiene que costar medio segundo, no el minuto que espera Lettuce por defecto.
+      timeout: 500ms
+      connect-timeout: 500ms
+  mvc:
+    problemdetails:
+      enabled: true
+
+server:
+  # Al apagar, terminan las requests en curso antes de que el escritor vacíe su buffer.
+  shutdown: graceful
+
+app:
+  area:
+    # La caja de Bogotá que atiende el servicio. false: acepta cualquier coordenada válida del planeta.
+    check: ${SERVICE_AREA_CHECK:true}
+    min-lat: 4.45
+    max-lat: 4.85
+    min-lon: -74.25
+    max-lon: -73.98
+  drivers:
+    # Sin reportar durante este tiempo, el repartidor deja de aparecer.
+    ttl: ${DRIVER_TTL:15s}
+    # false: ni se filtra ni se barre, para ver al repartidor fantasma.
+    ghost-filter: ${GHOST_FILTER:true}
+    sweep-every: 5s
+  history:
+    # single: un solo escritor. parallel: uno por partición de repartidores.
+    writer: ${HISTORY_WRITER:single}
+    threads: ${HISTORY_THREADS:4}
+    capacity: 10000
+    batch-size: ${BATCH_SIZE:500}
+    flush-every: ${FLUSH_EVERY:1s}
+    # false en las pruebas: nadie escribe solo; cada prueba llama a flushNow().
+    background: true</code></pre>
+<p>Cada experimento de esta guía es una variable de entorno delante de <code>docker compose up</code>: no tienes que tocar ningún archivo para romper nada.</p>
+
+<h2 id="paso-a-paso">Paso a paso</h2>
+<h3 id="paso-servicios">Paso 1. Los servicios</h3>
+<p>Con el <code>compose.yaml</code>, el <code>Dockerfile</code> y el <code>application.yaml</code> de arriba ya tienes la infraestructura. Antes de escribir Java, levanta solo la base, el pooler y Redis:</p>
+<pre data-lang="bash"><code>docker compose up -d postgres pgbouncer redis
+docker compose ps</code></pre>
+<p>Los tres tienen que aparecer como <code>healthy</code>. La aplicación llega a PostgreSQL por PgBouncer en <a href="../modules/m05-bases-de-datos.html#pool">modo transaction</a>; Flyway va directo, porque las migraciones usan cosas que viven en la sesión.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 196" role="img" aria-labelledby="fa173t fa173d">
+<title id="fa173t">El orden de arranque</title>
+<desc id="fa173d">PostgreSQL arranca primero; PgBouncer espera a que responda. La aplicación espera a PgBouncer y a Redis, aplica las migraciones y recién entonces responde 200 en /health.</desc>
+<defs><marker id="fa173a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" x="20" y="24" width="140" height="56" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="90" y="48" text-anchor="middle">postgres</text><text class="dg-tiny dg-mono" x="90" y="64" text-anchor="middle">pg_isready</text>
+<rect class="dg-layer" x="210" y="24" width="140" height="56" rx="8" style="--c: var(--l-queue)"/><text class="dg-label" x="280" y="48" text-anchor="middle">pgbouncer</text><text class="dg-tiny dg-mono" x="280" y="64" text-anchor="middle">pg_isready</text>
+<rect class="dg-layer" x="210" y="100" width="140" height="56" rx="8" style="--c: var(--l-cache)"/><text class="dg-label" x="280" y="124" text-anchor="middle">redis</text><text class="dg-tiny dg-mono" x="280" y="140" text-anchor="middle">redis-cli ping</text>
+<rect class="dg-layer" x="420" y="62" width="150" height="56" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="495" y="86" text-anchor="middle">app: Flyway</text><text class="dg-tiny dg-mono" x="495" y="102" text-anchor="middle">V1, V2</text>
+<rect class="dg-layer" x="620" y="62" width="130" height="56" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="685" y="86" text-anchor="middle">/health 200</text><text class="dg-tiny dg-mono" x="685" y="102" text-anchor="middle">lista</text>
+<path class="dg-edge" d="M162 52 H206" marker-end="url(#fa173a)"/>
+<path class="dg-edge" d="M352 52 H386 V78 H416" marker-end="url(#fa173a)"/>
+<path class="dg-edge" d="M352 128 H386 V104 H416" marker-end="url(#fa173a)"/>
+<path class="dg-edge" d="M572 90 H616" marker-end="url(#fa173a)"/>
+<text class="dg-small" x="385" y="180" text-anchor="middle">Cada flecha es un depends_on con condition: service_healthy.</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.3.</b> Nadie arranca antes de que su dependencia conteste de verdad.</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd><code>postgis/postgis</code> en lugar de instalar la extensión sobre <code>postgres</code>: la imagen ya trae las librerías de la misma versión.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Una base especializada en geografía. PostGIS comparte transacciones, claves foráneas y copias de seguridad con el resto de tus datos.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>El paso de una versión mayor de PostgreSQL o de PostGIS no es cambiar el tag: el volumen guarda el formato anterior. En el laboratorio, <code>docker compose down -v</code> y a empezar de nuevo.</dd></div>
+</dl>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/CercaApplication.java"><code>package lab.cerca;
+
+import java.time.Clock;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
+import org.springframework.context.annotation.Bean;
+import org.springframework.scheduling.annotation.EnableScheduling;
+
+@SpringBootApplication
+@ConfigurationPropertiesScan
+@EnableScheduling
+public class CercaApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(CercaApplication.class, args);
+    }
+
+    // Todo el tiempo sale de aquí: las pruebas lo cambian por un reloj que se adelanta a mano.
+    @Bean
+    Clock clock() {
+        return Clock.systemUTC();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/AppProps.java"><code>package lab.cerca;
+
+import java.time.Duration;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@ConfigurationProperties("app")
+public record AppProps(Area area, Drivers drivers, History history) {
+
+    public record Area(boolean check, double minLat, double maxLat, double minLon, double maxLon) {}
+
+    public record Drivers(Duration ttl, boolean ghostFilter, Duration sweepEvery) {}
+
+    public record History(String writer, int threads, int capacity, int batchSize,
+                          Duration flushEvery, boolean background) {}
+}</code></pre>
+<h3 id="paso-postgis">Paso 2. El esquema: geography y longitud primero</h3>
+<p>PostGIS tiene dos tipos para lo mismo. <code>geometry</code> trata las coordenadas como un plano: las distancias salen en la unidad de las coordenadas, que con latitud y longitud son grados, y un grado de longitud no mide lo mismo en Bogotá que en Oslo. <code>geography</code> las trata como puntos sobre la Tierra: las distancias salen en metros <span class="badge badge--doc">Documentado</span>.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 196" role="img" aria-labelledby="fa174t fa174d">
+<title id="fa174t">El orden de las coordenadas</title>
+<desc id="fa174d">La gente escribe latitud y después longitud. PostGIS y Redis piden longitud primero. Invertidas, las coordenadas de Bogotá siguen siendo un punto válido del planeta.</desc>
+<defs><marker id="fa174a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-group" x="20" y="24" text-anchor="start">Como se escribe: latitud, longitud</text>
+<rect class="dg-box" x="20" y="36" width="340" height="50" rx="8"/>
+<text class="dg-label dg-mono" x="190" y="66" text-anchor="middle">(4.65, -74.06)  Bogotá</text>
+<text class="dg-group" x="20" y="118" text-anchor="start">Como lo pide la base: X, Y = longitud, latitud</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="20" y="130" width="340" height="50" rx="8"/>
+<text class="dg-label dg-mono" x="190" y="160" text-anchor="middle">ST_MakePoint(-74.06, 4.65)</text>
+<rect class="dg-warnbox" x="410" y="36" width="340" height="144" rx="8"/>
+<text class="dg-tiny dg-mono" x="426" y="62" text-anchor="start">Invertidas: ST_MakePoint(4.65, -74.06)</text>
+<text class="dg-small" x="426" y="90" text-anchor="start">longitud 4.65, latitud -74.06: un punto</text>
+<text class="dg-small" x="426" y="110" text-anchor="start">válido, cerca de la Antártida.</text>
+<text class="dg-small" x="426" y="140" text-anchor="start">Ni el tipo ni el rango lo detectan.</text>
+<text class="dg-small" x="426" y="162" text-anchor="start">Solo la zona de servicio.</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.4.</b> El error no da ningún aviso: en Bogotá, las dos coordenadas invertidas siguen dentro de los rangos válidos.</figcaption>
+</figure>
+<pre data-lang="sql" data-file="src/main/resources/db/migration/V1__cerca.sql"><code>CREATE EXTENSION IF NOT EXISTS postgis;
+
+-- Los lugares no se mueven. geography: las distancias salen en metros, sobre la Tierra.
+CREATE TABLE places (
+    id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name      text   NOT NULL,
+    category  text   NOT NULL,
+    pos       geography(Point, 4326) NOT NULL,
+    -- Longitud (X) primero y latitud (Y) después. La caja rechaza las dos coordenadas invertidas.
+    CONSTRAINT places_in_area CHECK (
+        ST_X(pos::geometry) BETWEEN -74.25 AND -73.98
+        AND ST_Y(pos::geometry) BETWEEN 4.45 AND 4.85)
+);
+CREATE INDEX places_pos_gist ON places USING gist (pos);
+
+-- Las geocercas: polígonos que responden "en qué zona cae este punto".
+CREATE TABLE zones (
+    id    integer PRIMARY KEY,
+    name  text    NOT NULL,
+    area  geography(Polygon, 4326) NOT NULL
+);
+CREATE INDEX zones_area_gist ON zones USING gist (area);
+
+CREATE TABLE drivers (
+    id    integer PRIMARY KEY,
+    name  text    NOT NULL
+);
+
+-- La última posición conocida de cada repartidor. Es el respaldo cuando Redis no contesta.
+CREATE TABLE driver_last (
+    driver_id    integer     PRIMARY KEY REFERENCES drivers (id),
+    pos          geography(Point, 4326) NOT NULL,
+    recorded_at  timestamptz NOT NULL
+);
+CREATE INDEX driver_last_pos_gist ON driver_last USING gist (pos);
+
+-- El recorrido. La clave primaria hace que reintentar un lote no duplique nada.
+CREATE TABLE driver_history (
+    driver_id    integer     NOT NULL REFERENCES drivers (id),
+    recorded_at  timestamptz NOT NULL,
+    pos          geography(Point, 4326) NOT NULL,
+    PRIMARY KEY (driver_id, recorded_at)
+);</code></pre>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 276" role="img" aria-labelledby="fa175t fa175d">
+<title id="fa175t">Las cinco tablas</title>
+<desc id="fa175d">places y zones guardan puntos y polígonos con índices GiST. driver_last tiene una fila por repartidor con su última posición, y driver_history una fila por cada posición. Las dos apuntan a drivers.</desc>
+<defs><marker id="fa175a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-db)" x="20" y="16" width="230" height="108" rx="8"/><text class="dg-group" x="32" y="38" text-anchor="start">places</text><text class="dg-tiny dg-mono" x="32" y="60" text-anchor="start">id  PK</text><text class="dg-tiny dg-mono" x="32" y="78" text-anchor="start">name, category</text><text class="dg-tiny dg-mono" x="32" y="96" text-anchor="start">pos  geography(Point)</text><text class="dg-tiny dg-mono" x="32" y="114" text-anchor="start">GiST (pos)</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="20" y="146" width="230" height="108" rx="8"/><text class="dg-group" x="32" y="168" text-anchor="start">zones</text><text class="dg-tiny dg-mono" x="32" y="190" text-anchor="start">id  PK</text><text class="dg-tiny dg-mono" x="32" y="208" text-anchor="start">name</text><text class="dg-tiny dg-mono" x="32" y="226" text-anchor="start">area  geography(Polygon)</text><text class="dg-tiny dg-mono" x="32" y="244" text-anchor="start">GiST (area)</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="260" y="16" width="230" height="72" rx="8"/><text class="dg-group" x="272" y="38" text-anchor="start">drivers</text><text class="dg-tiny dg-mono" x="272" y="60" text-anchor="start">id  PK</text><text class="dg-tiny dg-mono" x="272" y="78" text-anchor="start">name</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="520" y="16" width="230" height="108" rx="8"/><text class="dg-group" x="532" y="38" text-anchor="start">driver_last</text><text class="dg-tiny dg-mono" x="532" y="60" text-anchor="start">driver_id  PK, FK</text><text class="dg-tiny dg-mono" x="532" y="78" text-anchor="start">pos  geography(Point)</text><text class="dg-tiny dg-mono" x="532" y="96" text-anchor="start">recorded_at</text><text class="dg-tiny dg-mono" x="532" y="114" text-anchor="start">GiST (pos)</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="520" y="146" width="230" height="90" rx="8"/><text class="dg-group" x="532" y="168" text-anchor="start">driver_history</text><text class="dg-tiny dg-mono" x="532" y="190" text-anchor="start">driver_id  PK, FK</text><text class="dg-tiny dg-mono" x="532" y="208" text-anchor="start">recorded_at  PK</text><text class="dg-tiny dg-mono" x="532" y="226" text-anchor="start">pos  geography(Point)</text>
+<path class="dg-edge" d="M520 52 H492" marker-end="url(#fa175a)"/>
+<path class="dg-edge" d="M520 180 H505 V68 H492" marker-end="url(#fa175a)"/>
+</svg>
+</div>
+<figcaption><b>Figura A17.5.</b> Lo que no se mueve (lugares y zonas), lo que se sobrescribe (<code>driver_last</code>) y lo que solo crece (<code>driver_history</code>).</figcaption>
+</figure>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd><code>geography(Point, 4326)</code>. 4326 es el sistema WGS&#8239;84, el de los GPS.</dd></div>
+<div><dt>Lo que descartas</dt><dd><code>geometry</code> con una proyección local en metros. Es más rápida y tiene muchas más funciones, pero sirve para una ciudad o una región, y hay que transformar al entrar y al salir.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>El <code>CHECK</code> convierte a <code>geometry</code> solo para leer X e Y. Fíjate que cuida <code>places</code>: las tablas de repartidores se protegen en la API, y el paso 7 muestra qué hace el escritor cuando una fila no entra.</dd></div>
+</dl>
+<pre data-lang="sql" data-file="src/main/resources/db/migration/V2__datos.sql"><code>-- 200 repartidores y cuatro zonas de Bogotá, dibujadas a ojo para el laboratorio.
+INSERT INTO drivers (id, name)
+SELECT n, 'Repartidor ' || n FROM generate_series(1, 200) AS n;
+
+-- Cada anillo empieza y termina en el mismo punto, y cada par es "longitud latitud".
+INSERT INTO zones (id, name, area) VALUES
+  (1, 'Chapinero',   'SRID=4326;POLYGON((-74.070 4.630, -74.045 4.630, -74.045 4.670, -74.070 4.670, -74.070 4.630))'),
+  (2, 'Usaquén',     'SRID=4326;POLYGON((-74.055 4.670, -74.020 4.670, -74.020 4.740, -74.055 4.740, -74.055 4.670))'),
+  (3, 'Centro',      'SRID=4326;POLYGON((-74.090 4.590, -74.060 4.590, -74.060 4.630, -74.090 4.630, -74.090 4.590))'),
+  (4, 'Teusaquillo', 'SRID=4326;POLYGON((-74.100 4.630, -74.070 4.630, -74.070 4.660, -74.100 4.660, -74.100 4.630))');</code></pre>
+<p>Los lugares no van en una migración, para que las pruebas empiecen con la tabla vacía. Se siembran con un script cuando la aplicación ya creó las tablas, en el paso 9:</p>
+<pre data-lang="sql" data-file="scripts/sembrar.sql"><code>-- 20 000 lugares repartidos al azar por la zona de servicio. setseed: cada corrida genera los mismos.
+SELECT setseed(0.17);
+TRUNCATE places RESTART IDENTITY;
+INSERT INTO places (name, category, pos)
+SELECT 'Lugar ' || n,
+       (ARRAY['restaurante', 'farmacia', 'mercado', 'tienda'])[1 + (n % 4)],
+       ST_SetSRID(ST_MakePoint(-74.15 + random() * 0.13,     -- longitud
+                               4.55 + random() * 0.20),      -- latitud
+                  4326)::geography
+FROM generate_series(1, 20000) AS n;
+ANALYZE places;</code></pre>
+<pre data-lang="bash" data-file="scripts/psql.sh"><code>#!/bin/sh
+# psql dentro del contenedor de la base. Sin argumentos abre la consola; con ellos, los pasa a psql.
+if [ "$#" -eq 0 ]; then
+  docker compose exec postgres psql -U app -d app
+else
+  docker compose exec -T postgres psql -U app -d app "$@"
+fi</code></pre>
+<h3 id="paso-cercanos">Paso 3. Los más cercanos y lo que hay en un radio</h3>
+<p>Son dos preguntas distintas. "Los 5 más cercanos" siempre devuelve 5, aunque el quinto esté a 3 km. "Todo a menos de 500 m" puede devolver ninguno o mil. La primera se escribe con el operador de distancia <code>&lt;-&gt;</code> en el <code>ORDER BY</code> y la segunda, con <code>ST_DWithin</code> en el <code>WHERE</code>. Las dos usan el índice GiST.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 240" role="img" aria-labelledby="fa176t fa176d">
+<title id="fa176t">Cómo un índice GiST encuentra los más cercanos</title>
+<desc id="fa176d">Los puntos se agrupan en cajas y el árbol guarda la caja de cada rama. Para los más cercanos se abren primero las cajas a menor distancia, y las que están más lejos que los resultados ya encontrados no se abren.</desc>
+<defs><marker id="fa176a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-group" x="20" y="22" text-anchor="start">Puntos en el mapa, agrupados en cajas</text>
+<rect class="dg-box" x="20" y="34" width="340" height="190" rx="8"/>
+<rect class="dg-frame" x="36" y="50" width="140" height="80" rx="4"/>
+<rect class="dg-frame" x="190" y="118" width="154" height="92" rx="4"/>
+<text class="dg-tiny" x="44" y="66" text-anchor="start">caja A</text>
+<text class="dg-tiny" x="198" y="134" text-anchor="start">caja B</text>
+<circle class="dg-arrow" cx="60" cy="90" r="4"/>
+<circle class="dg-arrow" cx="100" cy="112" r="4"/>
+<circle class="dg-arrow" cx="150" cy="80" r="4"/>
+<circle class="dg-arrow" cx="215" cy="160" r="4"/>
+<circle class="dg-arrow" cx="270" cy="190" r="4"/>
+<circle class="dg-arrow" cx="320" cy="150" r="4"/>
+<circle class="dg-warnbox" cx="122" cy="96" r="7"/>
+<text class="dg-tiny" x="122" y="150" text-anchor="middle">tú</text>
+<text class="dg-group" x="400" y="22" text-anchor="start">El árbol GiST</text>
+<rect class="dg-layer" x="515" y="40" width="120" height="44" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="575" y="67" text-anchor="middle">raíz</text>
+<rect class="dg-layer" x="430" y="130" width="120" height="44" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="490" y="157" text-anchor="middle">caja A</text>
+<rect class="dg-layer" x="600" y="130" width="120" height="44" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="660" y="157" text-anchor="middle">caja B</text>
+<path class="dg-edge" d="M545 86 L495 126" marker-end="url(#fa176a)"/>
+<path class="dg-edge" d="M605 86 L655 126" marker-end="url(#fa176a)"/>
+<text class="dg-tiny" x="490" y="196" text-anchor="middle">se abre primero</text>
+<text class="dg-tiny" x="660" y="196" text-anchor="middle">quizá ni se abre</text>
+<text class="dg-small" x="400" y="224" text-anchor="start">Para k = 1 basta abrir A si B queda más lejos.</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.6.</b> El índice no guarda distancias: guarda cajas. La distancia a una caja es un piso de la distancia a todo lo que contiene.</figcaption>
+</figure>
+<p>Tres detalles de <code>&lt;-&gt;</code> que la documentación dice y que se pasan por alto <span class="badge badge--doc">Documentado</span>: el índice solo entra cuando el operador está en el <code>ORDER BY</code>; uno de los dos lados tiene que ser una constante, no el resultado de una subconsulta o una CTE; y con <code>geography</code> ordena midiendo sobre una esfera, mientras que <code>ST_Distance</code> mide sobre el elipsoide. Por eso, entre dos lugares casi a la misma distancia, el número <code>meters</code> podría no salir estrictamente creciente.</p>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/geo/GeoPoint.java"><code>package lab.cerca.geo;
+
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.NotNull;
+
+/** Un punto como lo escribe la gente: latitud y longitud. PostGIS y Redis lo piden al revés. */
+public record GeoPoint(
+        @NotNull @DecimalMin("-90") @DecimalMax("90") Double lat,
+        @NotNull @DecimalMin("-180") @DecimalMax("180") Double lon) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/geo/ServiceArea.java"><code>package lab.cerca.geo;
+
+import lab.cerca.AppProps;
+import org.springframework.stereotype.Component;
+
+/** La única defensa contra las coordenadas invertidas: en el planeta, casi siempre son válidas. */
+@Component
+public class ServiceArea {
+
+    private final AppProps.Area area;
+
+    ServiceArea(AppProps props) {
+        this.area = props.area();
+    }
+
+    public void require(GeoPoint p) {
+        if (area.check() &amp;&amp; !contains(p)) {
+            throw new OutOfAreaException(p);
+        }
+    }
+
+    boolean contains(GeoPoint p) {
+        return p.lat() &gt;= area.minLat() &amp;&amp; p.lat() &lt;= area.maxLat()
+                &amp;&amp; p.lon() &gt;= area.minLon() &amp;&amp; p.lon() &lt;= area.maxLon();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/geo/OutOfAreaException.java"><code>package lab.cerca.geo;
+
+public class OutOfAreaException extends RuntimeException {
+
+    public OutOfAreaException(GeoPoint p) {
+        super("(lat " + p.lat() + ", lon " + p.lon() + ") cae fuera de la zona de servicio");
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/places/NearbyPlace.java"><code>package lab.cerca.places;
+
+public record NearbyPlace(long id, String name, String category, double meters) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/places/PlaceRepository.java"><code>package lab.cerca.places;
+
+import java.util.List;
+
+import lab.cerca.geo.GeoPoint;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class PlaceRepository {
+
+    // El punto se arma dentro de la consulta: longitud primero. No lo saques a una CTE ni a una
+    // subconsulta: con &lt;-&gt;, el índice solo se usa si ese lado es una constante.
+    private static final String POINT = "ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography";
+
+    static final String NEAREST = """
+            SELECT id, name, category, ST_Distance(pos, %1$s) AS meters
+            FROM places
+            ORDER BY pos &lt;-&gt; %1$s
+            LIMIT :k
+            """.formatted(POINT);
+
+    static final String WITHIN = """
+            SELECT id, name, category, ST_Distance(pos, %1$s) AS meters
+            FROM places
+            WHERE ST_DWithin(pos, %1$s, :radius)
+            ORDER BY meters, id
+            LIMIT :limit
+            """.formatted(POINT);
+
+    static final String ZONES_AT = """
+            SELECT id, name
+            FROM zones
+            WHERE ST_Covers(area, %s)
+            ORDER BY id
+            """.formatted(POINT);
+
+    private final JdbcClient jdbc;
+
+    PlaceRepository(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public List&lt;NearbyPlace&gt; nearest(GeoPoint p, int k) {
+        return jdbc.sql(NEAREST)
+                .param("lon", p.lon()).param("lat", p.lat()).param("k", k)
+                .query(NearbyPlace.class).list();
+    }
+
+    public List&lt;NearbyPlace&gt; within(GeoPoint p, double radius, int limit) {
+        return jdbc.sql(WITHIN)
+                .param("lon", p.lon()).param("lat", p.lat())
+                .param("radius", radius).param("limit", limit)
+                .query(NearbyPlace.class).list();
+    }
+
+    public List&lt;Zone&gt; zonesAt(GeoPoint p) {
+        return jdbc.sql(ZONES_AT)
+                .param("lon", p.lon()).param("lat", p.lat())
+                .query(Zone.class).list();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/places/PlaceController.java"><code>package lab.cerca.places;
+
+import java.util.List;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import lab.cerca.geo.GeoPoint;
+import lab.cerca.geo.ServiceArea;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class PlaceController {
+
+    private final PlaceRepository places;
+    private final ServiceArea area;
+
+    PlaceController(PlaceRepository places, ServiceArea area) {
+        this.places = places;
+        this.area = area;
+    }
+
+    @GetMapping("/api/places/nearest")
+    List&lt;NearbyPlace&gt; nearest(@Valid GeoPoint at,
+                              @RequestParam(defaultValue = "5") @Min(1) @Max(50) int k) {
+        area.require(at);
+        return places.nearest(at, k);
+    }
+
+    @GetMapping("/api/places/within")
+    List&lt;NearbyPlace&gt; within(@Valid GeoPoint at,
+                             @RequestParam(defaultValue = "500") @Min(1) @Max(5000) int radius,
+                             @RequestParam(defaultValue = "50") @Min(1) @Max(200) int limit) {
+        area.require(at);
+        return places.within(at, radius, limit);
+    }
+
+    @GetMapping("/api/zones/at")
+    List&lt;Zone&gt; zonesAt(@Valid GeoPoint at) {
+        area.require(at);
+        return places.zonesAt(at);
+    }
+}</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Un <dfn data-term="query-planner">planner</dfn> que use el índice se consigue escribiendo la consulta como el índice la entiende, y se comprueba con <a href="../modules/m05-bases-de-datos.html#indices-explain">EXPLAIN</a>.</dd></div>
+<div><dt>Lo que descartas</dt><dd><code>WHERE ST_Distance(pos, punto) &lt; 500</code> y <code>ORDER BY ST_Distance(pos, punto)</code>. Dan el mismo resultado leyendo toda la tabla.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un filtro selectivo junto al <code>ORDER BY</code>, como <code>WHERE category = 'farmacia'</code>, obliga al índice a seguir abriendo cajas hasta juntar <em>k</em> que lo cumplan. Con una categoría rara puede recorrerlo casi entero; ahí conviene un índice parcial por categoría.</dd></div>
+</dl>
+<h3 id="paso-geocercas">Paso 4. Geocercas: en qué zona estoy</h3>
+<p>Una geocerca es un polígono con nombre. "¿En qué zona cae este punto?" decide la tarifa, el equipo que atiende o si hay cobertura. Ya está escrita: es <code>ZONES_AT</code> en <code>PlaceRepository</code>, y su ruta es <code>/api/zones/at</code>.</p>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/places/Zone.java"><code>package lab.cerca.places;
+
+public record Zone(int id, String name) {
+}</code></pre>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 188" role="img" aria-labelledby="fa177t fa177d">
+<title id="fa177t">ST_Contains contra ST_Covers</title>
+<desc id="fa177d">ST_Contains no cuenta un punto que cae justo en el borde del polígono y solo existe para geometry. ST_Covers sí lo cuenta y tiene versión para geography.</desc>
+<defs><marker id="fa177a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-group" x="20" y="22" text-anchor="start">ST_Contains (geometry)</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="20" y="36" width="200" height="110" rx="4"/>
+<circle class="dg-arrow" cx="110" cy="90" r="5"/>
+<circle class="dg-warnbox" cx="220" cy="90" r="7"/>
+<text class="dg-tiny" x="110" y="112" text-anchor="middle">dentro: sí</text>
+<text class="dg-tiny" x="234" y="94" text-anchor="start">en el borde: no</text>
+<text class="dg-group" x="400" y="22" text-anchor="start">ST_Covers (geometry y geography)</text>
+<rect class="dg-layer" style="--c: var(--l-db)" x="400" y="36" width="200" height="110" rx="4"/>
+<circle class="dg-arrow" cx="490" cy="90" r="5"/>
+<circle class="dg-warnbox" cx="600" cy="90" r="7"/>
+<text class="dg-tiny" x="490" y="112" text-anchor="middle">dentro: sí</text>
+<text class="dg-tiny" x="614" y="94" text-anchor="start">en el borde: sí</text>
+<text class="dg-small" x="20" y="172" text-anchor="start">La diferencia es solo el borde; la que además acepta geography es ST_Covers.</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.7.</b> La documentación de PostGIS recomienda <code>ST_Covers</code>: definición más simple y sin la rareza del borde.</figcaption>
+</figure>
+<p>Los lados de un polígono <code>geography</code> son arcos de círculo máximo, el camino más corto sobre la esfera, no líneas de latitud constante. En una zona de unos kilómetros la diferencia es mínima, pero un punto que creías exactamente en el borde puede caer de un lado. Por eso las pruebas usan puntos claramente dentro o fuera.</p>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd><code>ST_Covers</code> sobre <code>geography</code>, con su índice GiST.</dd></div>
+<div><dt>Lo que descartas</dt><dd><code>ST_Contains(area::geometry, punto::geometry)</code>: funciona, pero la conversión deja sin usar el índice de la columna <code>geography</code> salvo que crees otro sobre la expresión.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Zonas que se superponen o dejan huecos. La consulta devuelve todas las que cubren el punto; decidir cuál gana es una regla del negocio, y conviene escribirla antes de que dos zonas cobren distinto.</dd></div>
+</dl>
+
+<h3 id="paso-redis">Paso 5. Las posiciones de ahora, en Redis GEO</h3>
+<p>Un reporte dura dos segundos: el siguiente lo pisa. Guardarlo como fila de una tabla con índice espacial es actualizar el índice 100 veces por segundo para un dato que casi nadie va a leer antes de que cambie. Redis lo tiene en memoria: <code>GEOADD</code> lo guarda y <code>GEOSEARCH</code> devuelve los que están dentro de un radio, ordenados, con costo O(N+log(M)), donde N son los puntos de la caja que envuelve el radio y M los que caen dentro del círculo <span class="badge badge--doc">Documentado</span>.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 224" role="img" aria-labelledby="fa178t fa178d">
+<title id="fa178t">Los dos conjuntos ordenados de Redis</title>
+<desc id="fa178d">drivers:geo guarda cada repartidor con un score calculado desde su posición. drivers:seen guarda los mismos repartidores con la hora de su último reporte. El repartidor 12 lleva 40 segundos sin reportar.</desc>
+<defs><marker id="fa178a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-group" x="20" y="22" text-anchor="start">drivers:geo</text><rect class="dg-layer" style="--c: var(--l-cache)" x="20" y="34" width="330" height="106" rx="8"/><text class="dg-tiny" x="34" y="56" text-anchor="start">miembro</text><text class="dg-tiny" x="336" y="56" text-anchor="end">score: geohash de 52 bits</text><text class="dg-small dg-mono" x="34" y="80" text-anchor="start">31</text><text class="dg-small dg-mono" x="336" y="80" text-anchor="end">por posición</text><text class="dg-small dg-mono" x="34" y="102" text-anchor="start">7</text><text class="dg-small dg-mono" x="336" y="102" text-anchor="end">por posición</text><text class="dg-small dg-mono" x="34" y="124" text-anchor="start">12</text><text class="dg-small dg-mono" x="336" y="124" text-anchor="end">por posición</text>
+<text class="dg-group" x="420" y="22" text-anchor="start">drivers:seen</text><rect class="dg-layer" style="--c: var(--l-cache)" x="420" y="34" width="330" height="106" rx="8"/><text class="dg-tiny" x="434" y="56" text-anchor="start">miembro</text><text class="dg-tiny" x="736" y="56" text-anchor="end">score: hora en ms</text><text class="dg-small dg-mono" x="434" y="80" text-anchor="start">12</text><text class="dg-small dg-mono" x="736" y="80" text-anchor="end">hace 40 s</text><text class="dg-small dg-mono" x="434" y="102" text-anchor="start">31</text><text class="dg-small dg-mono" x="736" y="102" text-anchor="end">hace 3 s</text><text class="dg-small dg-mono" x="434" y="124" text-anchor="start">7</text><text class="dg-small dg-mono" x="736" y="124" text-anchor="end">hace 1 s</text>
+<text class="dg-small" x="385" y="190" text-anchor="middle">Los mismos miembros en los dos. El orden de cada uno sirve para una pregunta distinta:</text>
+<text class="dg-small" x="385" y="210" text-anchor="middle">¿quién está en esta zona? y ¿quién lleva demasiado callado?</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.8.</b> Un índice geográfico de Redis es un conjunto ordenado: se borra con <code>ZREM</code> y sus miembros no vencen uno por uno.</figcaption>
+</figure>
+<p>Tres cosas de Redis GEO que cambian el diseño <span class="badge badge--doc">Documentado</span>: el orden es longitud y después latitud; las latitudes van de −85.05112878 a 85.05112878; y la distancia supone una Tierra esférica, con errores de hasta 0.5&#8239;% en casos extremos. PostGIS mide sobre el elipsoide, así que los metros de las dos fuentes no van a coincidir en el último decimal.</p>
+<pre data-lang="lua" data-file="src/main/resources/redis/report.lua"><code>-- KEYS: drivers:geo, drivers:seen. ARGV: lon, lat, id, ahora en ms.
+-- Los dos conjuntos cambian juntos: un script corre sin que nadie se meta en medio.
+redis.call('GEOADD', KEYS[1], ARGV[1], ARGV[2], ARGV[3])
+redis.call('ZADD', KEYS[2], ARGV[4], ARGV[3])
+return 1</code></pre>
+<pre data-lang="lua" data-file="src/main/resources/redis/nearby.lua"><code>-- KEYS: drivers:geo, drivers:seen. ARGV: lon, lat, radio en m, límite, hora de corte en ms.
+-- Sin COUNT: los fantasmas se saltan antes de contar, o la respuesta saldría corta.
+local hits = redis.call('GEOSEARCH', KEYS[1], 'FROMLONLAT', ARGV[1], ARGV[2],
+                        'BYRADIUS', ARGV[3], 'm', 'ASC', 'WITHDIST')
+local limit = tonumber(ARGV[4])
+local cutoff = tonumber(ARGV[5])
+local out = {}
+for _, hit in ipairs(hits) do
+  if #out &gt;= limit * 2 then
+    break
+  end
+  local seen = redis.call('ZSCORE', KEYS[2], hit[1])
+  if seen and tonumber(seen) &gt;= cutoff then
+    out[#out + 1] = hit[1]
+    out[#out + 1] = hit[2]
+  end
+end
+return out</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/NearbyDriver.java"><code>package lab.cerca.drivers;
+
+public record NearbyDriver(int driverId, double meters) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/LiveDrivers.java"><code>package lab.cerca.drivers;
+
+import java.time.Clock;
+import java.util.ArrayList;
+import java.util.List;
+
+import lab.cerca.AppProps;
+import lab.cerca.geo.GeoPoint;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.stereotype.Component;
+
+/**
+ * Las posiciones de ahora, en Redis. Dos conjuntos ordenados con los mismos miembros:
+ * drivers:geo (el geohash como score) y drivers:seen (la hora del último reporte).
+ */
+@Component
+public class LiveDrivers {
+
+    static final String GEO = "drivers:geo";
+    static final String SEEN = "drivers:seen";
+    private static final int SWEEP_BATCH = 500;
+
+    private static final RedisScript&lt;Long&gt; REPORT = script("redis/report.lua", Long.class);
+    @SuppressWarnings("rawtypes")
+    private static final RedisScript&lt;List&gt; NEARBY = script("redis/nearby.lua", List.class);
+    private static final RedisScript&lt;Long&gt; SWEEP = script("redis/sweep.lua", Long.class);
+
+    private final StringRedisTemplate redis;
+    private final AppProps.Drivers props;
+    private final Clock clock;
+
+    LiveDrivers(StringRedisTemplate redis, AppProps props, Clock clock) {
+        this.redis = redis;
+        this.props = props.drivers();
+        this.clock = clock;
+    }
+
+    public void report(int driverId, GeoPoint at) {
+        redis.execute(REPORT, List.of(GEO, SEEN),
+                String.valueOf(at.lon()), String.valueOf(at.lat()),
+                String.valueOf(driverId), String.valueOf(clock.millis()));
+    }
+
+    public void remove(int driverId) {
+        redis.opsForZSet().remove(GEO, String.valueOf(driverId));
+        redis.opsForZSet().remove(SEEN, String.valueOf(driverId));
+    }
+
+    @SuppressWarnings("unchecked")
+    public List&lt;NearbyDriver&gt; nearby(GeoPoint at, int radiusMeters, int limit) {
+        List&lt;String&gt; flat = redis.execute(NEARBY, List.of(GEO, SEEN),
+                String.valueOf(at.lon()), String.valueOf(at.lat()),
+                String.valueOf(radiusMeters), String.valueOf(limit), String.valueOf(cutoffMillis()));
+        List&lt;NearbyDriver&gt; out = new ArrayList&lt;&gt;(flat.size() / 2);
+        for (int i = 0; i &lt; flat.size(); i += 2) {
+            out.add(new NearbyDriver(Integer.parseInt(flat.get(i)), Double.parseDouble(flat.get(i + 1))));
+        }
+        return out;
+    }
+
+    /** Saca hasta 500 repartidores callados. Devuelve cuántos sacó. */
+    public long sweep() {
+        if (!props.ghostFilter()) {
+            return 0;
+        }
+        return redis.execute(SWEEP, List.of(GEO, SEEN),
+                String.valueOf(cutoffMillis()), String.valueOf(SWEEP_BATCH));
+    }
+
+    private long cutoffMillis() {
+        return props.ghostFilter() ? clock.millis() - props.ttl().toMillis() : 0;
+    }
+
+    private static &lt;T&gt; RedisScript&lt;T&gt; script(String path, Class&lt;T&gt; type) {
+        DefaultRedisScript&lt;T&gt; s = new DefaultRedisScript&lt;&gt;();
+        s.setLocation(new ClassPathResource(path));
+        s.setResultType(type);
+        return s;
+    }
+}</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Scripts de Lua: cada uno corre entero sin que otro comando se meta en medio, así los dos conjuntos no se contradicen.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Mandar <code>GEOADD</code> y <code>ZADD</code> por separado. Si la app muere entre los dos, queda un repartidor en un conjunto y no en el otro.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un script largo detiene a todo Redis mientras corre. <code>nearby.lua</code> recorre todos los puntos del radio: por eso la API limita el radio a 5&#8239;km. En Redis Cluster, las dos claves tendrían que compartir <em>hash tag</em> para vivir en el mismo slot.</dd></div>
+</dl>
+<h3 id="paso-fantasmas">Paso 6. El repartidor fantasma</h3>
+<p>Un teléfono que se queda sin batería no avisa. Con un <code>SET</code> normal le pondrías un <dfn data-term="ttl">TTL</dfn> y listo, pero un índice geográfico es una sola clave: el vencimiento se le pone a la clave entera, no a cada miembro. Por eso existe el segundo conjunto, con la hora del último reporte.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 168" role="img" aria-labelledby="fa179t fa179d">
+<title id="fa179t">La vida de un repartidor que deja de reportar</title>
+<desc id="fa179d">Reporta en 0, 2 y 4 segundos y después nada. Hasta los 19 segundos sigue apareciendo; desde ahí, quince segundos después del último reporte, se filtra.</desc>
+<defs><marker id="fa179a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<path class="sim-axis" d="M40 100 H740"/>
+<path class="sim-axis" d="M60 94 V106"/>
+<text class="dg-tiny" x="60" y="124" text-anchor="middle">t = 0 s</text>
+<path class="sim-axis" d="M200 94 V106"/>
+<text class="dg-tiny" x="200" y="124" text-anchor="middle">2 s</text>
+<path class="sim-axis" d="M340 94 V106"/>
+<text class="dg-tiny" x="340" y="124" text-anchor="middle">4 s</text>
+<path class="sim-axis" d="M640 94 V106"/>
+<text class="dg-tiny" x="640" y="124" text-anchor="middle">19 s</text>
+<circle class="dg-arrow" cx="60" cy="100" r="6"/>
+<text class="dg-tiny" x="60" y="80" text-anchor="middle">reporta</text>
+<circle class="dg-arrow" cx="200" cy="100" r="6"/>
+<text class="dg-tiny" x="200" y="80" text-anchor="middle">reporta</text>
+<circle class="dg-arrow" cx="340" cy="100" r="6"/>
+<text class="dg-tiny" x="340" y="80" text-anchor="middle">reporta</text>
+<rect class="dg-warnbox" x="380" y="30" width="250" height="44" rx="6"/>
+<text class="dg-small" x="505" y="57" text-anchor="middle">sin señal: fantasma durante 15 s</text>
+<rect class="dg-layer" style="--c: var(--l-service)" x="640" y="30" width="110" height="44" rx="6"/>
+<text class="dg-small" x="695" y="57" text-anchor="middle">filtrado</text>
+<text class="dg-small" x="40" y="152" text-anchor="start">El filtro de nearby.lua lo esconde en cuanto pasa el TTL. El barrido, cada 5 s, lo borra de los dos conjuntos.</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.9.</b> El TTL es una decisión de producto: cuánto tiempo prefieres mostrar a alguien que quizá ya no está.</figcaption>
+</figure>
+<p>Hay dos mecanismos y hacen cosas distintas. El <strong>filtro</strong> de <code>nearby.lua</code> hace correcta la respuesta: un fantasma no aparece aunque siga guardado. El <strong>barrido</strong> solo evita que los conjuntos crezcan para siempre. Si el barrido se atrasa o no corre, ninguna respuesta cambia.</p>
+<pre data-lang="lua" data-file="src/main/resources/redis/sweep.lua"><code>-- KEYS: drivers:geo, drivers:seen. ARGV: hora de corte en ms, máximo por pasada.
+-- Buscar y borrar en el mismo script: un reporte no puede colarse entre las dos cosas.
+local old = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', '(' .. ARGV[1], 'LIMIT', 0, ARGV[2])
+if #old &gt; 0 then
+  redis.call('ZREM', KEYS[1], unpack(old))
+  redis.call('ZREM', KEYS[2], unpack(old))
+end
+return #old</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/GhostSweeper.java"><code>package lab.cerca.drivers;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+/** La limpieza. La respuesta correcta no depende de él: nearby.lua ya filtra. */
+@Component
+class GhostSweeper {
+
+    private static final Logger log = LoggerFactory.getLogger(GhostSweeper.class);
+
+    private final LiveDrivers live;
+
+    GhostSweeper(LiveDrivers live) {
+        this.live = live;
+    }
+
+    @Scheduled(fixedDelayString = "${app.drivers.sweep-every}")
+    void sweep() {
+        try {
+            long removed = live.sweep();
+            if (removed &gt; 0) {
+                log.info("barridos {} repartidores sin señal", removed);
+            }
+        } catch (DataAccessException e) {
+            log.warn("sin barrido: Redis no contesta ({})", e.getMessage());
+        }
+    }
+}</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Filtrar al leer y barrer en segundo plano.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Una clave por repartidor con TTL, más las notificaciones de expiración de Redis para sacarlo del índice. Las notificaciones son Pub/Sub: si nadie escucha en ese momento, se pierden.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Un <code>COUNT 10</code> en <code>GEOSEARCH</code> antes de filtrar devolvería los 10 más cercanos, incluidos los fantasmas, y la respuesta saldría corta. Por eso el script filtra primero y cuenta después.</dd></div>
+</dl>
+<h3 id="paso-lotes">Paso 7. El recorrido, en lotes</h3>
+<p>El historial sí tiene que sobrevivir: sirve para reclamos, para facturar kilómetros y para reconstruir qué pasó. No necesita estar en disco en el mismo milisegundo. Es un <dfn data-term="write-behind">write-behind</dfn> (<a href="../modules/m04-cache.html#patrones">patrones, en M04</a>): se acepta en memoria y se escribe después, junto con otras.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 192" role="img" aria-labelledby="fa1710t fa1710d">
+<title id="fa1710t">El escritor por lotes</title>
+<desc id="fa1710d">Cada PUT deja la posición en una cola acotada. Un hilo junta hasta 500 posiciones o las que haya después de un segundo y las escribe en una transacción. Si la cola está llena se rechaza, y si la transacción falla se reintenta.</desc>
+<defs><marker id="fa1710a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" x="20" y="40" width="110" height="52" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="75" y="62" text-anchor="middle">PUT</text><text class="dg-tiny dg-mono" x="75" y="78" text-anchor="middle">offer()</text>
+<text class="dg-group" x="285" y="26" text-anchor="middle">ArrayBlockingQueue, capacidad 10 000</text>
+<rect class="dg-frame" x="170" y="40" width="230" height="52" rx="6"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="180" y="50" width="24" height="32" rx="3"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="210" y="50" width="24" height="32" rx="3"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="240" y="50" width="24" height="32" rx="3"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="270" y="50" width="24" height="32" rx="3"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="300" y="50" width="24" height="32" rx="3"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="330" y="50" width="24" height="32" rx="3"/>
+<rect class="dg-layer" style="--c: var(--l-queue)" x="360" y="50" width="24" height="32" rx="3"/>
+<rect class="dg-layer" x="440" y="40" width="130" height="52" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="505" y="62" text-anchor="middle">un hilo</text><text class="dg-tiny dg-mono" x="505" y="78" text-anchor="middle">500 o 1 s</text>
+<rect class="dg-layer" x="620" y="40" width="130" height="52" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="685" y="62" text-anchor="middle">PostgreSQL</text><text class="dg-tiny dg-mono" x="685" y="78" text-anchor="middle">un commit</text>
+<path class="dg-edge" d="M132 66 H166" marker-end="url(#fa1710a)"/>
+<path class="dg-edge" d="M402 66 H436" marker-end="url(#fa1710a)"/>
+<path class="dg-edge" d="M572 66 H616" marker-end="url(#fa1710a)"/>
+<path class="dg-feedback" d="M75 94 V126 H285 V100" marker-end="url(#fa1710a)"/>
+<text class="dg-tiny" x="180" y="144" text-anchor="middle">cola llena: offer devuelve false</text>
+<path class="dg-feedback" d="M685 94 V126 H505 V100" marker-end="url(#fa1710a)"/>
+<text class="dg-tiny" x="595" y="144" text-anchor="middle">falla: reintenta el mismo lote</text>
+<text class="dg-small" x="385" y="176" text-anchor="middle">Lo que está en la cola o en el lote solo existe en la memoria del proceso.</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.10.</b> La cola acotada es el <dfn data-term="backpressure">backpressure</dfn>: con la base caída, la memoria no crece sin límite.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/history/Position.java"><code>package lab.cerca.history;
+
+import java.time.Instant;
+
+import lab.cerca.geo.GeoPoint;
+
+/** Una posición ya aceptada. La hora la pone el servidor al recibirla. */
+public record Position(int driverId, GeoPoint at, Instant recordedAt) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/history/PositionWriter.java"><code>package lab.cerca.history;
+
+/** El buffer entre el PUT y PostgreSQL. */
+public interface PositionWriter {
+
+    /** false si el buffer está lleno: la posición no se guarda en el historial. */
+    boolean offer(Position position);
+
+    /** Escribe ya todo lo que hay en el buffer, en el hilo que llama. */
+    void flushNow();
+
+    Stats stats();
+
+    record Stats(long accepted, long written, long rejected, long discarded, long failedBatches, int pending) {
+
+        Stats plus(Stats o) {
+            return new Stats(accepted + o.accepted, written + o.written, rejected + o.rejected,
+                    discarded + o.discarded, failedBatches + o.failedBatches, pending + o.pending);
+        }
+    }
+}</code></pre>
+<p><code>PositionStore</code> es la única clase que escribe posiciones. Las dos sentencias son <a href="../modules/m05-bases-de-datos.html#tx-ciclo">una sola transacción</a>, y las dos se pueden repetir: el historial ignora una fila que ya está y <code>driver_last</code> solo avanza en el tiempo. Eso es lo que hace segura la <dfn data-term="idempotencia">repetición</dfn> de un lote del que no sabes si tuvo commit.</p>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/history/PositionStore.java"><code>package lab.cerca.history;
+
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@Repository
+public class PositionStore {
+
+    private static final String INSERT_HISTORY = """
+            INSERT INTO driver_history (driver_id, recorded_at, pos)
+            VALUES (?, ?, ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography)
+            ON CONFLICT (driver_id, recorded_at) DO NOTHING
+            """;
+
+    // El WHERE protege del desorden: una posición vieja nunca pisa a una más nueva.
+    private static final String UPSERT_LAST = """
+            INSERT INTO driver_last (driver_id, recorded_at, pos)
+            VALUES (?, ?, ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography)
+            ON CONFLICT (driver_id) DO UPDATE
+               SET recorded_at = EXCLUDED.recorded_at, pos = EXCLUDED.pos
+             WHERE driver_last.recorded_at &lt; EXCLUDED.recorded_at
+            """;
+
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate tx;
+
+    PositionStore(JdbcTemplate jdbc, TransactionTemplate tx) {
+        this.jdbc = jdbc;
+        this.tx = tx;
+    }
+
+    /** Todo el lote o nada. */
+    public void write(List&lt;Position&gt; batch) {
+        tx.executeWithoutResult(status -&gt; {
+            jdbc.batchUpdate(INSERT_HISTORY, batch.stream().map(PositionStore::row).toList());
+            jdbc.batchUpdate(UPSERT_LAST, latestPerDriver(batch).stream().map(PositionStore::row).toList());
+        });
+    }
+
+    /**
+     * La más nueva de cada repartidor, ordenada por id. El orden importa: dos transacciones que
+     * bloquean las mismas filas en el mismo orden se esperan, pero nunca se traban.
+     */
+    static List&lt;Position&gt; latestPerDriver(List&lt;Position&gt; batch) {
+        Map&lt;Integer, Position&gt; latest = new TreeMap&lt;&gt;();
+        for (Position p : batch) {
+            latest.merge(p.driverId(), p, (a, b) -&gt; a.recordedAt().isBefore(b.recordedAt()) ? b : a);
+        }
+        return List.copyOf(latest.values());
+    }
+
+    private static Object[] row(Position p) {
+        return new Object[] {
+                p.driverId(), p.recordedAt().atOffset(ZoneOffset.UTC), p.at().lon(), p.at().lat()};
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/history/BatchWriter.java"><code>package lab.cerca.history;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.SmartLifecycle;
+import org.springframework.dao.DataIntegrityViolationException;
+
+/** Junta posiciones y las escribe de a lotes, con un solo hilo. */
+public class BatchWriter implements PositionWriter, SmartLifecycle {
+
+    private static final Logger log = LoggerFactory.getLogger(BatchWriter.class);
+    private static final int ATTEMPTS_WHEN_STOPPING = 3;
+
+    private final PositionStore store;
+    private final BlockingQueue&lt;Position&gt; queue;
+    private final int batchSize;
+    private final Duration flushEvery;
+    private final boolean background;
+    private final ThreadFactory threads;
+
+    private final AtomicLong accepted = new AtomicLong();
+    private final AtomicLong written = new AtomicLong();
+    private final AtomicLong rejected = new AtomicLong();
+    private final AtomicLong discarded = new AtomicLong();
+    private final AtomicLong failedBatches = new AtomicLong();
+    private final AtomicInteger inFlight = new AtomicInteger();
+
+    private volatile boolean running;
+    private Thread thread;
+
+    BatchWriter(PositionStore store, int capacity, int batchSize, Duration flushEvery,
+                boolean background, ThreadFactory threads) {
+        this.store = store;
+        this.queue = new ArrayBlockingQueue&lt;&gt;(capacity);
+        this.batchSize = batchSize;
+        this.flushEvery = flushEvery;
+        this.background = background;
+        this.threads = threads;
+    }
+
+    @Override
+    public boolean offer(Position position) {
+        // offer, no put: con la base caída, el PUT no se puede quedar esperando lugar.
+        if (queue.offer(position)) {
+            accepted.incrementAndGet();
+            return true;
+        }
+        rejected.incrementAndGet();
+        return false;
+    }
+
+    @Override
+    public void flushNow() {
+        List&lt;Position&gt; batch = new ArrayList&lt;&gt;(batchSize);
+        while (queue.drainTo(batch, batchSize) &gt; 0) {
+            writeWithRetry(batch);
+            batch.clear();
+        }
+    }
+
+    @Override
+    public Stats stats() {
+        return new Stats(accepted.get(), written.get(), rejected.get(), discarded.get(),
+                failedBatches.get(), queue.size() + inFlight.get());
+    }
+
+    @Override
+    public void start() {
+        running = true;
+        if (background) {
+            thread = threads.newThread(this::loop);
+            thread.start();
+        }
+    }
+
+    @Override
+    public void stop() {
+        running = false;
+        if (thread != null) {
+            try {
+                // Sin interrupt: cortar un commit a la mitad deja la duda de si se hizo.
+                thread.join(Duration.ofSeconds(20));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+
+    /** Fase baja: se detiene después del servidor web, cuando ya no entran posiciones. */
+    @Override
+    public int getPhase() {
+        return 0;
+    }
+
+    private void loop() {
+        try {
+            while (running) {
+                List&lt;Position&gt; batch = nextBatch();
+                if (!batch.isEmpty()) {
+                    writeWithRetry(batch);
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        flushNow();
+    }
+
+    /** Espera la primera y junta hasta batchSize o hasta que pase flushEvery. */
+    private List&lt;Position&gt; nextBatch() throws InterruptedException {
+        List&lt;Position&gt; batch = new ArrayList&lt;&gt;(batchSize);
+        long deadline = System.nanoTime() + flushEvery.toNanos();
+        while (batch.size() &lt; batchSize &amp;&amp; running) {
+            long left = deadline - System.nanoTime();
+            if (left &lt;= 0) {
+                break;
+            }
+            // De a 100 ms como mucho, para que stop() no espere un flushEvery entero.
+            Position p = queue.poll(Math.min(left, TimeUnit.MILLISECONDS.toNanos(100)), TimeUnit.NANOSECONDS);
+            if (p != null) {
+                batch.add(p);
+                queue.drainTo(batch, batchSize - batch.size());
+                inFlight.set(batch.size());   // ya salieron de la cola: siguen pendientes
+            }
+        }
+        return batch;
+    }
+
+    private void writeWithRetry(List&lt;Position&gt; batch) {
+        inFlight.set(batch.size());
+        long backoff = 100;
+        int attempt = 0;
+        try {
+            while (true) {
+                try {
+                    store.write(batch);
+                    written.addAndGet(batch.size());
+                    return;
+                } catch (DataIntegrityViolationException e) {
+                    // Una fila mala tumba el lote entero y lo haría para siempre.
+                    writeOneByOne(batch);
+                    return;
+                } catch (RuntimeException e) {
+                    failedBatches.incrementAndGet();
+                    log.warn("lote de {} sin escribir: {}", batch.size(), e.getMessage());
+                    if (!running &amp;&amp; ++attempt &gt;= ATTEMPTS_WHEN_STOPPING) {
+                        discarded.addAndGet(batch.size());
+                        log.error("se pierden {} posiciones: la base no contesta al apagar", batch.size());
+                        return;
+                    }
+                    pause(backoff);
+                    backoff = Math.min(backoff * 2, 5_000);
+                }
+            }
+        } finally {
+            inFlight.set(0);
+        }
+    }
+
+    private void writeOneByOne(List&lt;Position&gt; batch) {
+        for (Position p : batch) {
+            try {
+                store.write(List.of(p));
+                written.incrementAndGet();
+            } catch (DataIntegrityViolationException e) {
+                discarded.incrementAndGet();
+                log.warn("posición descartada, repartidor {}: {}", p.driverId(), e.getMostSpecificCause().getMessage());
+            } catch (RuntimeException e) {
+                failedBatches.incrementAndGet();
+                discarded.incrementAndGet();
+                log.warn("posición perdida al escribir de a una: {}", e.getMessage());
+            }
+        }
+    }
+
+    private static void pause(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}</code></pre>
+<p>Fíjate en qué atrapa <code>writeWithRetry</code>: <code>RuntimeException</code>, no solo <code>DataAccessException</code>. Con la base caída, lo que falla es abrir la transacción, y esa excepción de Spring es una <code>TransactionException</code>, de otra familia. Y la violación de integridad se trata aparte: reintentar una fila que la base rechaza es reintentarla para siempre, con todo el lote detrás.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 130" role="img" aria-labelledby="fa1711t fa1711d">
+<title id="fa1711t">El orden del apagado</title>
+<desc id="fa1711d">Al recibir SIGTERM primero termina el servidor web, después el escritor vacía su cola y al final se cierran el pool de conexiones y la JVM.</desc>
+<defs><marker id="fa1711a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" style="--c: var(--l-service)" x="20" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="96.25" y="46" text-anchor="middle">SIGTERM</text>
+<text class="dg-tiny" x="96.25" y="66" text-anchor="middle">compose stop</text>
+<path class="dg-edge" d="M174.5 55 H208.5" marker-end="url(#fa1711a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="212.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="288.75" y="46" text-anchor="middle">servidor web</text>
+<text class="dg-tiny" x="288.75" y="66" text-anchor="middle">termina las requests</text>
+<path class="dg-edge" d="M367 55 H401" marker-end="url(#fa1711a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="405" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="481.25" y="46" text-anchor="middle">escritor</text>
+<text class="dg-tiny" x="481.25" y="66" text-anchor="middle">vacía la cola</text>
+<path class="dg-edge" d="M559.5 55 H593.5" marker-end="url(#fa1711a)"/>
+<rect class="dg-layer" style="--c: var(--l-service)" x="597.5" y="20" width="152.5" height="70" rx="8"/>
+<text class="dg-label" x="673.75" y="46" text-anchor="middle">pool y JVM</text>
+<text class="dg-tiny" x="673.75" y="66" text-anchor="middle">se cierran</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.11.</b> El orden sale de la fase de <code>SmartLifecycle</code>. Con <code>kill -9</code> no corre ninguno de estos pasos.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/history/HistoryConfig.java"><code>package lab.cerca.history;
+
+import lab.cerca.AppProps;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration(proxyBeanMethods = false)
+class HistoryConfig {
+
+    @Bean
+    @ConditionalOnProperty(name = "app.history.writer", havingValue = "single", matchIfMissing = true)
+    BatchWriter batchWriter(PositionStore store, AppProps props) {
+        AppProps.History h = props.history();
+        return new BatchWriter(store, h.capacity(), h.batchSize(), h.flushEvery(), h.background(),
+                Thread.ofPlatform().name("history-writer").factory());
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "app.history.writer", havingValue = "parallel")
+    ParallelBatchWriter parallelBatchWriter(PositionStore store, AppProps props) {
+        return new ParallelBatchWriter(store, props.history());
+    }
+}</code></pre>
+<p><code>HistoryConfig</code> nombra también a <code>ParallelBatchWriter</code>, la variante con hilos. Para que compile, crea ya ese archivo: está completo en <a href="#hilos">La versión con hilos</a>.</p>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Una cola en memoria, acotada, y un solo escritor. Se pierde lo que haya en la memoria si el proceso muere de golpe: como mucho, lo de alrededor de un segundo.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Escribir cada posición en la request, o una cola durable (un stream de Redis o Kafka) entre la API y la base. La primera cuesta una transacción por reporte; la segunda, otra pieza que operar.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Con la base caída durante mucho rato, la cola se llena: a 100 posiciones por segundo, 10&#8239;000 lugares alcanzan para 100 segundos. Después, <code>history</code> empieza a volver en <code>false</code>.</dd></div>
+</dl>
+<h3 id="paso-api">Paso 8. La API, el respaldo y los errores</h3>
+<p><code>DriverService</code> decide qué pasa cuando Redis no contesta. El comando espera 500&#8239;ms como mucho (<a href="../modules/m04-cache.html#caida">cuando la caché cae, en M04</a>), y la respuesta sale de <code>driver_last</code>.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 204" role="img" aria-labelledby="fa1712t fa1712d">
+<title id="fa1712t">La degradación sin Redis</title>
+<desc id="fa1712d">Si Redis contesta, los cercanos salen de ahí. Si el comando tarda más de 500 milisegundos o falla, salen de la tabla driver_last de PostgreSQL y la respuesta lo dice.</desc>
+<defs><marker id="fa1712a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" x="20" y="70" width="160" height="56" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="100" y="103" text-anchor="middle">GET nearby</text>
+<rect class="dg-layer" x="280" y="20" width="200" height="56" rx="8" style="--c: var(--l-cache)"/><text class="dg-label" x="380" y="44" text-anchor="middle">Redis contesta</text><text class="dg-tiny dg-mono" x="380" y="60" text-anchor="middle">source: redis</text>
+<rect class="dg-layer" x="280" y="130" width="200" height="56" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="380" y="154" text-anchor="middle">timeout de 500 ms</text><text class="dg-tiny dg-mono" x="380" y="170" text-anchor="middle">source: postgres</text>
+<path class="dg-edge" d="M182 88 H230 V48 H276" marker-end="url(#fa1712a)"/>
+<path class="dg-edge" stroke-dasharray="6 4" d="M182 108 H230 V158 H276" marker-end="url(#fa1712a)"/>
+<text class="dg-small" x="500" y="44" text-anchor="start">posición de hace instantes</text>
+<text class="dg-small" x="500" y="62" text-anchor="start">orden por la esfera de Redis</text>
+<text class="dg-small" x="500" y="154" text-anchor="start">posición del último lote,</text>
+<text class="dg-small" x="500" y="172" text-anchor="start">hasta 1 s más vieja</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.12.</b> <dfn data-term="graceful-degradation">Degradación elegante</dfn>: una respuesta algo más vieja, marcada como tal, en lugar de un error.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/DriverRepository.java"><code>package lab.cerca.drivers;
+
+import java.time.Clock;
+import java.time.ZoneOffset;
+import java.util.List;
+
+import lab.cerca.AppProps;
+import lab.cerca.geo.GeoPoint;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public class DriverRepository {
+
+    private static final String POINT = "ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography";
+
+    // El respaldo: la última posición guardada. Puede ir un lote atrasada.
+    private static final String NEARBY = """
+            SELECT driver_id AS "driverId", ST_Distance(pos, %1$s) AS meters
+            FROM driver_last
+            WHERE ST_DWithin(pos, %1$s, :radius) AND recorded_at &gt;= :cutoff
+            ORDER BY pos &lt;-&gt; %1$s
+            LIMIT :limit
+            """.formatted(POINT);
+
+    private static final String TRACK = """
+            SELECT ST_Y(pos::geometry) AS lat, ST_X(pos::geometry) AS lon, recorded_at AS "recordedAt"
+            FROM driver_history
+            WHERE driver_id = :id
+            ORDER BY recorded_at DESC
+            LIMIT :limit
+            """;
+
+    private final JdbcClient jdbc;
+    private final AppProps.Drivers props;
+    private final Clock clock;
+
+    DriverRepository(JdbcClient jdbc, AppProps props, Clock clock) {
+        this.jdbc = jdbc;
+        this.props = props.drivers();
+        this.clock = clock;
+    }
+
+    public List&lt;NearbyDriver&gt; nearby(GeoPoint at, int radiusMeters, int limit) {
+        var cutoff = clock.instant().minus(props.ttl()).atOffset(ZoneOffset.UTC);
+        return jdbc.sql(NEARBY)
+                .param("lon", at.lon()).param("lat", at.lat())
+                .param("radius", radiusMeters).param("limit", limit).param("cutoff", cutoff)
+                .query(NearbyDriver.class).list();
+    }
+
+    public List&lt;TrackPoint&gt; track(int driverId, int limit) {
+        return jdbc.sql(TRACK)
+                .param("id", driverId).param("limit", limit)
+                .query(TrackPoint.class).list();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/Nearby.java"><code>package lab.cerca.drivers;
+
+import java.util.List;
+
+/** source dice de dónde salió la respuesta: "redis", o "postgres" cuando Redis no contestó. */
+public record Nearby(String source, List&lt;NearbyDriver&gt; drivers) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/TrackPoint.java"><code>package lab.cerca.drivers;
+
+import java.time.OffsetDateTime;
+
+public record TrackPoint(double lat, double lon, OffsetDateTime recordedAt) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/Accepted.java"><code>package lab.cerca.drivers;
+
+/** live: quedó en Redis. history: entró al buffer que escribe en PostgreSQL. */
+public record Accepted(int driverId, boolean live, boolean history) {
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/DriverService.java"><code>package lab.cerca.drivers;
+
+import java.time.Clock;
+import java.time.temporal.ChronoUnit;
+
+import lab.cerca.geo.GeoPoint;
+import lab.cerca.history.Position;
+import lab.cerca.history.PositionWriter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.stereotype.Service;
+
+@Service
+public class DriverService {
+
+    private static final Logger log = LoggerFactory.getLogger(DriverService.class);
+
+    private final LiveDrivers live;
+    private final DriverRepository repository;
+    private final PositionWriter history;
+    private final Clock clock;
+
+    DriverService(LiveDrivers live, DriverRepository repository, PositionWriter history, Clock clock) {
+        this.live = live;
+        this.repository = repository;
+        this.history = history;
+        this.clock = clock;
+    }
+
+    public Accepted report(int driverId, GeoPoint at) {
+        boolean inRedis = true;
+        try {
+            live.report(driverId, at);
+        } catch (DataAccessException e) {
+            inRedis = false;
+            log.warn("posición sin Redis: {}", e.getMessage());
+        }
+        // PostgreSQL guarda microsegundos: se recorta aquí para que un reintento sea la misma fila.
+        var now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        boolean inHistory = history.offer(new Position(driverId, at, now));
+        return new Accepted(driverId, inRedis, inHistory);
+    }
+
+    public Nearby nearby(GeoPoint at, int radiusMeters, int limit) {
+        try {
+            return new Nearby("redis", live.nearby(at, radiusMeters, limit));
+        } catch (DataAccessException e) {
+            log.warn("cercanos desde PostgreSQL: {}", e.getMessage());
+            return new Nearby("postgres", repository.nearby(at, radiusMeters, limit));
+        }
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/drivers/DriverController.java"><code>package lab.cerca.drivers;
+
+import java.util.List;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import lab.cerca.geo.GeoPoint;
+import lab.cerca.geo.ServiceArea;
+import lab.cerca.history.PositionWriter;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class DriverController {
+
+    private final DriverService drivers;
+    private final LiveDrivers live;
+    private final DriverRepository repository;
+    private final PositionWriter history;
+    private final ServiceArea area;
+
+    DriverController(DriverService drivers, LiveDrivers live, DriverRepository repository,
+                     PositionWriter history, ServiceArea area) {
+        this.drivers = drivers;
+        this.live = live;
+        this.repository = repository;
+        this.history = history;
+        this.area = area;
+    }
+
+    // En producción el id sale del token del repartidor, no de la URL.
+    @PutMapping("/api/drivers/{id}/position")
+    ResponseEntity&lt;Accepted&gt; report(@PathVariable @Min(1) int id, @Valid @RequestBody GeoPoint at) {
+        area.require(at);
+        Accepted result = drivers.report(id, at);
+        HttpStatus status = result.live() || result.history() ? HttpStatus.ACCEPTED : HttpStatus.SERVICE_UNAVAILABLE;
+        return ResponseEntity.status(status).body(result);
+    }
+
+    @DeleteMapping("/api/drivers/{id}/position")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void offline(@PathVariable int id) {
+        live.remove(id);
+    }
+
+    @GetMapping("/api/drivers/nearby")
+    Nearby nearby(@Valid GeoPoint at,
+                  @RequestParam(defaultValue = "1000") @Min(1) @Max(5000) int radius,
+                  @RequestParam(defaultValue = "10") @Min(1) @Max(50) int limit) {
+        area.require(at);
+        return drivers.nearby(at, radius, limit);
+    }
+
+    @GetMapping("/api/drivers/{id}/track")
+    List&lt;TrackPoint&gt; track(@PathVariable int id,
+                           @RequestParam(defaultValue = "50") @Min(1) @Max(500) int limit) {
+        return repository.track(id, limit);
+    }
+
+    @GetMapping("/api/history/stats")
+    PositionWriter.Stats stats() {
+        return history.stats();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/web/ApiErrors.java"><code>package lab.cerca.web;
+
+import lab.cerca.geo.OutOfAreaException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+@RestControllerAdvice
+class ApiErrors {
+
+    @ExceptionHandler(OutOfAreaException.class)
+    ProblemDetail outOfArea(OutOfAreaException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, e.getMessage());
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/web/HealthController.java"><code>package lab.cerca.web;
+
+import java.util.Map;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+class HealthController {
+
+    private final JdbcClient jdbc;
+
+    HealthController(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    // Sin Redis a propósito: si Redis cae, la aplicación sigue sirviendo y no hay que reiniciarla.
+    @GetMapping("/health")
+    Map&lt;String, String&gt; health() {
+        jdbc.sql("SELECT 1").query(Integer.class).single();
+        return Map.of("status", "UP");
+    }
+}</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>El <dfn data-term="health-check">health check</dfn> mira solo la base.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Incluir Redis. Con Redis caído, todas las réplicas se marcarían enfermas a la vez y un orquestador las reiniciaría, aunque estaban contestando bien desde PostgreSQL.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Con Redis caído, cada request paga hasta 500&#8239;ms antes de ir a la base. Con mucho tráfico eso ocupa hilos y conexiones: ahí va un <a href="a10-circuit-breaker.html">circuit breaker</a>, como el de A10.</dd></div>
+</dl>
+<h3 id="paso-arrancar">Paso 9. Arrancar, sembrar y mover</h3>
+<p>Compila sin pruebas, levanta todo y siembra los lugares. Las pruebas vienen en <a href="#comprueba">la sección siguiente</a>.</p>
+<pre data-lang="bash"><code>mvn -q package -DskipTests
+docker compose up -d --build
+docker compose ps
+./scripts/psql.sh &lt; scripts/sembrar.sql
+./scripts/psql.sh -c "SELECT count(*) FROM places"</code></pre>
+<p>Los cuatro servicios tienen que quedar <code>healthy</code> y la cuenta tiene que dar 20&#8239;000. Si usas <code>./mvnw</code>, cambia <code>mvn</code> por <code>./mvnw</code>. Ahora, en otra terminal, pon 20 repartidores a moverse durante un minuto:</p>
+<pre data-lang="bash" data-file="scripts/mover.sh"><code>#!/bin/sh
+# Simula repartidores que se mueven: ./scripts/mover.sh &lt;cuantos&gt; &lt;rondas&gt;
+# Cada ronda manda una posición por repartidor y espera 2 segundos.
+n=${1:-20}
+rondas=${2:-30}
+r=1
+while [ "$r" -le "$rondas" ]; do
+  i=1
+  while [ "$i" -le "$n" ]; do
+    pos=$(awk -v i="$i" -v r="$r" 'BEGIN {
+      printf "{\"lat\": %.6f, \"lon\": %.6f}", 4.640 + (i % 10) * 0.002 + r * 0.0001, -74.065 + int(i / 10) * 0.002 }')
+    curl -s -o /dev/null -X PUT "http://localhost:8080/api/drivers/$i/position" \
+      -H 'Content-Type: application/json' -d "$pos"
+    i=$((i + 1))
+  done
+  echo "ronda $r de $rondas"
+  sleep 2
+  r=$((r + 1))
+done</code></pre>
+<pre data-lang="bash"><code>sh scripts/mover.sh 20 30</code></pre>
+<p>Mientras corre, pregunta:</p>
+<pre data-lang="bash"><code>curl -s "http://localhost:8080/api/places/nearest?lat=4.65&amp;lon=-74.06&amp;k=3"
+curl -s "http://localhost:8080/api/places/within?lat=4.65&amp;lon=-74.06&amp;radius=300&amp;limit=5"
+curl -s "http://localhost:8080/api/zones/at?lat=4.65&amp;lon=-74.06"
+curl -s "http://localhost:8080/api/drivers/nearby?lat=4.65&amp;lon=-74.06&amp;radius=1000&amp;limit=5"
+curl -s "http://localhost:8080/api/drivers/1/track?limit=3"
+curl -s "http://localhost:8080/api/history/stats"</code></pre>
+<p>Lo que tiene que aparecer: tres lugares con sus <code>meters</code>, del más cercano al más lejano; la zona <code>Chapinero</code>; hasta cinco repartidores con <code>"source": "redis"</code>; tres posiciones del repartidor 1, la más nueva primero; y en los contadores, <code>written</code> que crece y <code>rejected</code> y <code>discarded</code> en cero. Espera 20 segundos después de que termine el script y repite la de <code>nearby</code>: la lista tiene que salir vacía.</p>
+<h2 id="decisiones">Decisiones guiadas</h2>
+<p>Ocho preguntas sobre lo que acabas de construir. Contesta antes de mirar las fallas.</p>
+<div data-exercise="a17-cercania"></div>
+
+<h2 id="comprueba">Cómo comprobar que funciona</h2>
+<h3 id="comprueba-pruebas">Las pruebas</h3>
+<p>Veintiuna pruebas contra un PostGIS y un Redis de verdad, que Testcontainers levanta solo. No usan PgBouncer. El reloj es de mentira: avanzar 16 segundos es una línea, sin esperar. Cuatro de las pruebas, las de concurrencia, están en <a href="#hilos">La versión con hilos</a>.</p>
+<pre data-lang="java" data-file="src/test/java/lab/cerca/TestcontainersConfig.java"><code>package lab.cerca;
+
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.test.context.DynamicPropertyRegistrar;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
+
+@TestConfiguration(proxyBeanMethods = false)
+public class TestcontainersConfig {
+
+    @Bean
+    @ServiceConnection
+    PostgreSQLContainer postgres() {
+        return new PostgreSQLContainer(
+                DockerImageName.parse("postgis/postgis:18-3.7").asCompatibleSubstituteFor("postgres"));
+    }
+
+    @Bean
+    @ServiceConnection(name = "redis")
+    GenericContainer&lt;?&gt; redis() {
+        return new GenericContainer&lt;&gt;("redis:8.10").withExposedPorts(6379);
+    }
+
+    // Flyway tiene su propia URL en application.yaml (sin PgBouncer): aquí apunta al mismo contenedor.
+    @Bean
+    DynamicPropertyRegistrar flywayEnElContenedor(PostgreSQLContainer postgres) {
+        return registry -&gt; {
+            registry.add("spring.flyway.url", postgres::getJdbcUrl);
+            registry.add("spring.flyway.user", postgres::getUsername);
+            registry.add("spring.flyway.password", postgres::getPassword);
+        };
+    }
+
+    @Bean
+    @Primary
+    MutableClock testClock() {
+        return new MutableClock();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/cerca/MutableClock.java"><code>package lab.cerca;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+
+/** Un reloj que solo avanza cuando la prueba lo dice. */
+public class MutableClock extends Clock {
+
+    private static final Instant START = Instant.parse("2026-01-15T12:00:00Z");
+
+    private volatile Instant now = START;
+
+    public void advance(Duration d) {
+        now = now.plus(d);
+    }
+
+    public void reset() {
+        now = START;
+    }
+
+    @Override
+    public Instant instant() {
+        return now;
+    }
+
+    @Override
+    public ZoneId getZone() {
+        return ZoneOffset.UTC;
+    }
+
+    @Override
+    public Clock withZone(ZoneId zone) {
+        return this;
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/cerca/IntegrationTest.java"><code>package lab.cerca;
+
+import java.util.List;
+
+import lab.cerca.history.PositionWriter;
+import org.junit.jupiter.api.BeforeEach;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.web.servlet.MockMvc;
+
+// background=false: nadie escribe solo. sweep-every=1h: el barrido lo llama cada prueba.
+@SpringBootTest(properties = {"app.history.background=false", "app.drivers.sweep-every=1h"})
+@AutoConfigureMockMvc
+@Import(TestcontainersConfig.class)
+public abstract class IntegrationTest {
+
+    @Autowired protected MockMvc mvc;
+    @Autowired protected JdbcClient jdbc;
+    @Autowired protected StringRedisTemplate redisTemplate;
+    @Autowired protected MutableClock clock;
+    @Autowired protected PositionWriter writer;
+
+    @BeforeEach
+    void clean() {
+        writer.flushNow();
+        jdbc.sql("TRUNCATE places, driver_last, driver_history").update();
+        redisTemplate.delete(List.of("drivers:geo", "drivers:seen"));
+        clock.reset();
+    }
+
+    protected long count(String table) {
+        return jdbc.sql("SELECT count(*) FROM " + table).query(Long.class).single();
+    }
+}</code></pre>
+<details class="solution" data-toc="skip">
+<summary>Ver PlacesTest (6 pruebas)</summary>
+<div class="solution-body">
+<pre data-lang="java" data-file="src/test/java/lab/cerca/places/PlacesTest.java"><code>package lab.cerca.places;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import lab.cerca.IntegrationTest;
+import lab.cerca.geo.GeoPoint;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.transaction.support.TransactionTemplate;
+
+class PlacesTest extends IntegrationTest {
+
+    private static final GeoPoint HERE = new GeoPoint(4.6500, -74.0600);
+
+    @Autowired private PlaceRepository places;
+    @Autowired private TransactionTemplate tx;
+
+    private void place(String name, double lat, double lon) {
+        jdbc.sql("""
+                INSERT INTO places (name, category, pos)
+                VALUES (?, 'tienda', ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography)
+                """).params(name, lon, lat).update();
+    }
+
+    @Test
+    void nearestComeOrderedByDistance() {
+        place("lejos", 4.6600, -74.0600);
+        place("cerca", 4.6505, -74.0600);
+        place("media", 4.6530, -74.0600);
+
+        assertThat(places.nearest(HERE, 2)).extracting(NearbyPlace::name).containsExactly("cerca", "media");
+    }
+
+    @Test
+    void radiusIsInMeters() {
+        // Un grado de latitud son unos 111 km: 0.001 es unos 111 m y 0.01, unos 1 106 m.
+        place("a 111 m", 4.6510, -74.0600);
+        place("a 1106 m", 4.6600, -74.0600);
+
+        assertThat(places.within(HERE, 500, 10)).extracting(NearbyPlace::name).containsExactly("a 111 m");
+    }
+
+    @Test
+    void zoneCoversThePoint() {
+        assertThat(places.zonesAt(HERE)).extracting(Zone::name).containsExactly("Chapinero");
+        assertThat(places.zonesAt(new GeoPoint(4.80, -74.20))).isEmpty();
+    }
+
+    @Test
+    void swappedCoordinatesAreRejectedByTheApi() throws Exception {
+        // lat=-74 y lon=4.65 son coordenadas válidas del planeta: solo la zona de servicio las para.
+        mvc.perform(get("/api/places/nearest").param("lat", "-74.06").param("lon", "4.65"))
+                .andExpect(status().isUnprocessableContent());
+    }
+
+    @Test
+    void swappedCoordinatesAreRejectedByTheDatabase() {
+        assertThatThrownBy(() -&gt; place("al revés", -74.06, 4.65))
+                .isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void nearestCanUseTheGistIndex() {
+        place("uno", 4.6500, -74.0600);
+        // Con pocas filas el planner prefiere leer todo: aquí se le prohíbe para ver si el índice sirve.
+        String plan = tx.execute(status -&gt; {
+            jdbc.sql("SET LOCAL enable_seqscan = off").update();
+            return String.join("\n", jdbc.sql("EXPLAIN " + PlaceRepository.NEAREST)
+                    .param("lon", HERE.lon()).param("lat", HERE.lat()).param("k", 5)
+                    .query(String.class).list());
+        });
+
+        assertThat(plan).contains("places_pos_gist");
+    }
+}</code></pre>
+</div>
+</details>
+<details class="solution" data-toc="skip">
+<summary>Ver LiveDriversTest (5 pruebas) y RedisDownTest (1)</summary>
+<div class="solution-body">
+<pre data-lang="java" data-file="src/test/java/lab/cerca/drivers/LiveDriversTest.java"><code>package lab.cerca.drivers;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.time.Duration;
+
+import lab.cerca.IntegrationTest;
+import lab.cerca.geo.GeoPoint;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+
+class LiveDriversTest extends IntegrationTest {
+
+    private static final GeoPoint HERE = new GeoPoint(4.6500, -74.0600);
+
+    @Autowired private LiveDrivers live;
+
+    private static GeoPoint north(double degrees) {
+        return new GeoPoint(HERE.lat() + degrees, HERE.lon());
+    }
+
+    @Test
+    void nearbyComesOrderedByDistance() {
+        live.report(1, north(0.004));
+        live.report(2, north(0.001));
+
+        assertThat(live.nearby(HERE, 1000, 10)).extracting(NearbyDriver::driverId).containsExactly(2, 1);
+    }
+
+    @Test
+    void aSilentDriverDisappears() {
+        live.report(1, north(0.001));
+        clock.advance(Duration.ofSeconds(16));
+
+        assertThat(live.nearby(HERE, 1000, 10)).isEmpty();
+        // Sigue en el conjunto: GEO no vence por miembro. Solo se filtró.
+        assertThat(redisTemplate.opsForZSet().size("drivers:geo")).isEqualTo(1);
+    }
+
+    @Test
+    void theSweepRemovesFromBothSets() {
+        live.report(1, north(0.001));
+        clock.advance(Duration.ofSeconds(16));
+        live.report(2, north(0.002));
+
+        assertThat(live.sweep()).isEqualTo(1);
+        assertThat(redisTemplate.opsForZSet().size("drivers:geo")).isEqualTo(1);
+        assertThat(redisTemplate.opsForZSet().size("drivers:seen")).isEqualTo(1);
+    }
+
+    @Test
+    void ghostsDoNotUseUpTheLimit() {
+        live.report(1, north(0.001));
+        live.report(2, north(0.002));
+        clock.advance(Duration.ofSeconds(16));
+        live.report(3, north(0.003));
+
+        assertThat(live.nearby(HERE, 1000, 1)).extracting(NearbyDriver::driverId).containsExactly(3);
+    }
+
+    @Test
+    void goingOfflineRemovesTheDriver() {
+        live.report(1, north(0.001));
+        live.remove(1);
+
+        assertThat(live.nearby(HERE, 1000, 10)).isEmpty();
+    }
+}</code></pre>
+<pre data-lang="java" data-file="src/test/java/lab/cerca/drivers/RedisDownTest.java"><code>package lab.cerca.drivers;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import lab.cerca.IntegrationTest;
+import lab.cerca.geo.GeoPoint;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.testcontainers.containers.GenericContainer;
+
+class RedisDownTest extends IntegrationTest {
+
+    @Autowired private DriverService drivers;
+    @Autowired private GenericContainer&lt;?&gt; redis;
+
+    @Test
+    void withoutRedisTheAnswerComesFromPostgres() {
+        var here = new GeoPoint(4.6500, -74.0600);
+        var docker = redis.getDockerClient();
+        docker.pauseContainerCmd(redis.getContainerId()).exec();
+        try {
+            Accepted accepted = drivers.report(7, here);
+            assertThat(accepted.live()).isFalse();
+            assertThat(accepted.history()).isTrue();
+            writer.flushNow();
+
+            Nearby nearby = drivers.nearby(here, 500, 10);
+            assertThat(nearby.source()).isEqualTo("postgres");
+            assertThat(nearby.drivers()).extracting(NearbyDriver::driverId).containsExactly(7);
+        } finally {
+            docker.unpauseContainerCmd(redis.getContainerId()).exec();
+        }
+    }
+}</code></pre>
+</div>
+</details>
+<details class="solution" data-toc="skip">
+<summary>Ver HistoryTest (5 pruebas)</summary>
+<div class="solution-body">
+<pre data-lang="java" data-file="src/test/java/lab/cerca/history/HistoryTest.java"><code>package lab.cerca.history;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+
+import lab.cerca.IntegrationTest;
+import lab.cerca.geo.GeoPoint;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+
+class HistoryTest extends IntegrationTest {
+
+    private static final Instant T0 = Instant.parse("2026-01-15T12:00:00Z");
+    private static final GeoPoint HERE = new GeoPoint(4.6500, -74.0600);
+
+    @Autowired private PositionStore store;
+
+    private static Position at(int driver, int second) {
+        return new Position(driver, HERE, T0.plusSeconds(second));
+    }
+
+    private Instant lastSeen(int driver) {
+        return jdbc.sql("SELECT recorded_at FROM driver_last WHERE driver_id = ?").param(driver)
+                .query(java.time.OffsetDateTime.class).single().toInstant();
+    }
+
+    @Test
+    void aFlushWritesHistoryAndLastPosition() {
+        writer.offer(at(1, 0));
+        writer.offer(at(1, 5));
+        writer.offer(at(2, 1));
+        writer.flushNow();
+
+        assertThat(count("driver_history")).isEqualTo(3);
+        assertThat(count("driver_last")).isEqualTo(2);
+        assertThat(lastSeen(1)).isEqualTo(T0.plusSeconds(5));
+    }
+
+    @Test
+    void writingTheSameBatchTwiceDoesNotDuplicate() {
+        List&lt;Position&gt; batch = List.of(at(1, 0), at(2, 0));
+        store.write(batch);
+        store.write(batch);
+
+        assertThat(count("driver_history")).isEqualTo(2);
+    }
+
+    @Test
+    void anOlderPositionDoesNotOverwriteTheLastOne() {
+        store.write(List.of(at(1, 10)));
+        store.write(List.of(at(1, 3)));
+
+        assertThat(lastSeen(1)).isEqualTo(T0.plusSeconds(10));
+        assertThat(count("driver_history")).isEqualTo(2);
+    }
+
+    @Test
+    void aBadRowIsDiscardedAndTheRestIsWritten() {
+        long before = writer.stats().discarded();
+        writer.offer(at(1, 0));
+        writer.offer(at(999, 0));   // no existe en drivers: viola la clave foránea
+        writer.offer(at(2, 0));
+        writer.flushNow();
+
+        assertThat(count("driver_history")).isEqualTo(2);
+        assertThat(writer.stats().discarded() - before).isEqualTo(1);
+    }
+
+    @Test
+    void aFullBufferRejectsInsteadOfBlocking() {
+        BatchWriter small = new BatchWriter(store, 2, 10, Duration.ofSeconds(1), false,
+                Thread.ofPlatform().factory());
+
+        assertThat(small.offer(at(1, 0))).isTrue();
+        assertThat(small.offer(at(1, 1))).isTrue();
+        assertThat(small.offer(at(1, 2))).isFalse();
+        assertThat(small.stats().rejected()).isEqualTo(1);
+    }
+}</code></pre>
+</div>
+</details>
+<pre data-lang="bash"><code>mvn verify</code></pre>
+<p>Con <code>ConcurrencyTest</code> ya creado, el resumen tiene que decir <code>Tests run: 21, Failures: 0, Errors: 0</code>. La primera corrida descarga las dos imágenes.</p>
+<h3 id="comprueba-indice">El índice se usa, y sin el operador no</h3>
+<p>Con los 20&#8239;000 lugares sembrados, pide el plan de las dos formas de escribir la pregunta:</p>
+<pre data-lang="bash"><code>./scripts/psql.sh -c "EXPLAIN (ANALYZE, BUFFERS)
+SELECT id FROM places
+ORDER BY pos &lt;-&gt; ST_SetSRID(ST_MakePoint(-74.06, 4.65), 4326)::geography LIMIT 5"
+
+./scripts/psql.sh -c "EXPLAIN (ANALYZE, BUFFERS)
+SELECT id FROM places
+ORDER BY ST_Distance(pos, ST_SetSRID(ST_MakePoint(-74.06, 4.65), 4326)::geography) LIMIT 5"</code></pre>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 236" role="img" aria-labelledby="fa1713t fa1713d">
+<title id="fa1713t">La forma de los dos planes</title>
+<desc id="fa1713d">Con el operador de distancia, el plan es un Limit sobre un Index Scan del índice GiST. Con ST_Distance en el ORDER BY, es un Limit sobre un Sort de un Seq Scan de toda la tabla.</desc>
+<defs><marker id="fa1713a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-group" x="20" y="22" text-anchor="start">ORDER BY pos &lt;-&gt; punto</text>
+<rect class="dg-layer" x="20" y="36" width="350" height="40" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="195" y="61" text-anchor="middle">Limit</text>
+<rect class="dg-layer" x="20" y="92" width="350" height="40" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="195" y="117" text-anchor="middle">Index Scan using places_pos_gist</text>
+<path class="dg-edge" d="M195 90 V78" marker-end="url(#fa1713a)"/>
+<text class="dg-group" x="400" y="22" text-anchor="start">ORDER BY ST_Distance(pos, punto)</text>
+<rect class="dg-warnbox" x="400" y="36" width="350" height="40" rx="8"/><text class="dg-label" x="575" y="61" text-anchor="middle">Limit</text>
+<rect class="dg-warnbox" x="400" y="92" width="350" height="40" rx="8"/><text class="dg-label" x="575" y="117" text-anchor="middle">Sort</text>
+<path class="dg-edge" d="M575 90 V78" marker-end="url(#fa1713a)"/>
+<rect class="dg-warnbox" x="400" y="148" width="350" height="40" rx="8"/><text class="dg-label" x="575" y="173" text-anchor="middle">Seq Scan on places</text>
+<path class="dg-edge" d="M575 146 V134" marker-end="url(#fa1713a)"/>
+<text class="dg-small" x="385" y="222" text-anchor="middle">Las filas suben de abajo hacia arriba. Con el índice, el Limit corta a las pocas filas.</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.13.</b> La forma que tienes que encontrar en tu salida. Los tiempos y los buffers son los tuyos.</figcaption>
+</figure>
+<p>Anota el <code>Execution Time</code> y los <code>Buffers</code> de cada uno. Después repite la primera con <code>LIMIT 500</code> y mira cuánto cambian: el costo del índice crece con lo que pides, no con el tamaño de la tabla.</p>
+<h3 id="comprueba-invertidas">Falla: las coordenadas al revés</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 172" role="img" aria-labelledby="fa1714t fa1714d">
+<title id="fa1714t">Coordenadas invertidas</title>
+<desc id="fa1714d">Con la zona de servicio activa, la posición invertida recibe 422. Sin ella se acepta con 202 y el repartidor desaparece de las búsquedas en Bogotá.</desc>
+<defs><marker id="fa1714a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" x="20" y="50" width="180" height="56" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="110" y="74" text-anchor="middle">PUT</text><text class="dg-tiny dg-mono" x="110" y="90" text-anchor="middle">lat -74.06, lon 4.65</text>
+<rect class="dg-layer" x="260" y="20" width="220" height="56" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="370" y="44" text-anchor="middle">con zona de servicio</text><text class="dg-tiny dg-mono" x="370" y="60" text-anchor="middle">422, no entra</text>
+<rect class="dg-warnbox" x="260" y="100" width="220" height="56" rx="8"/><text class="dg-label" x="370" y="124" text-anchor="middle">sin zona de servicio</text><text class="dg-tiny dg-mono" x="370" y="140" text-anchor="middle">202, se guarda</text>
+<rect class="dg-warnbox" x="540" y="100" width="210" height="56" rx="8"/><text class="dg-label" x="645" y="124" text-anchor="middle">GET nearby en Bogotá</text><text class="dg-tiny dg-mono" x="645" y="140" text-anchor="middle">no aparece</text>
+<path class="dg-edge" d="M202 66 H230 V48 H256" marker-end="url(#fa1714a)"/>
+<path class="dg-edge" stroke-dasharray="6 4" d="M202 92 H230 V128 H256" marker-end="url(#fa1714a)"/>
+<path class="dg-edge" d="M482 128 H536" marker-end="url(#fa1714a)"/>
+</svg>
+</div>
+<figcaption><b>Figura A17.14.</b> El peor resultado no es un error: es un 202 y un repartidor que nadie vuelve a ver.</figcaption>
+</figure>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 1: un repartidor en la Antártida</p>
+<p><b>Provócala.</b> Apaga la zona de servicio, manda la posición invertida del repartidor 50 y búscalo donde debería estar:<pre data-lang="bash"><code>SERVICE_AREA_CHECK=false docker compose up -d app
+docker compose ps app        # espera a healthy
+curl -s -i -X PUT http://localhost:8080/api/drivers/50/position \
+  -H "Content-Type: application/json" -d '{"lat": -74.06, "lon": 4.65}'
+curl -s "http://localhost:8080/api/drivers/nearby?lat=4.65&amp;lon=-74.06&amp;radius=5000"
+./scripts/psql.sh -c "SELECT ST_Distance(pos, ST_SetSRID(ST_MakePoint(-74.06, 4.65), 4326)::geography)/1000 AS km
+                      FROM driver_last WHERE driver_id = 50"</code></pre>
+</p><p><b>Qué tiene que pasar.</b> El PUT responde 202 con <code>live: true</code>, el 50 no aparece en la búsqueda y la distancia sale en miles de kilómetros: solo en latitud hay 4.65 − (−74.06) = 78.71 grados, unos 8&#8239;700&#8239;km a 111&#8239;km por grado. <b>Por qué importa.</b> Nada falla: no hay excepción ni alerta. En un sistema real se descubre cuando los pedidos de una zona dejan de asignarse. Ahora intenta lo mismo con un lugar: <code>./scripts/psql.sh -c "INSERT INTO places (name, category, pos) VALUES ('x', 'tienda', ST_SetSRID(ST_MakePoint(4.65, -74.06), 4326)::geography)"</code> tiene que fallar por la restricción <code>places_in_area</code>. Deshaz con <code>docker compose up -d app</code> y repite el PUT: ahora es 422.</p>
+</aside>
+<h3 id="comprueba-fantasma">Falla: el repartidor fantasma</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 204" role="img" aria-labelledby="fa1715t fa1715d">
+<title id="fa1715t">El repartidor fantasma, sin filtro y con filtro</title>
+<desc id="fa1715d">Sin filtro, un repartidor que reportó una sola vez sigue apareciendo 30 segundos después. Con filtro, deja de aparecer a los 15.</desc>
+<defs><marker id="fa1715a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-group" x="20" y="22" text-anchor="start">GHOST_FILTER=false</text>
+<rect class="dg-layer" x="20" y="36" width="350" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="195" y="61" text-anchor="middle">reporta una vez</text>
+<rect class="dg-layer" x="20" y="90" width="350" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="195" y="115" text-anchor="middle">30 s después</text>
+<path class="dg-edge" d="M195 76 V88" marker-end="url(#fa1715a)"/>
+<rect class="dg-warnbox" x="20" y="144" width="350" height="40" rx="8"/><text class="dg-label" x="195" y="169" text-anchor="middle">sigue en nearby</text>
+<path class="dg-edge" d="M195 130 V142" marker-end="url(#fa1715a)"/>
+<text class="dg-group" x="400" y="22" text-anchor="start">GHOST_FILTER=true</text>
+<rect class="dg-layer" x="400" y="36" width="350" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="575" y="61" text-anchor="middle">reporta una vez</text>
+<rect class="dg-layer" x="400" y="90" width="350" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="575" y="115" text-anchor="middle">15 s después</text>
+<path class="dg-edge" d="M575 76 V88" marker-end="url(#fa1715a)"/>
+<rect class="dg-layer" x="400" y="144" width="350" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="575" y="169" text-anchor="middle">ya no está</text>
+<path class="dg-edge" d="M575 130 V142" marker-end="url(#fa1715a)"/>
+</svg>
+</div>
+<figcaption><b>Figura A17.15.</b> El mismo dato en Redis; cambia quién lo mira.</figcaption>
+</figure>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 2: alguien que ya no está</p>
+<p><b>Provócala.</b> Apaga el filtro, reporta una sola vez y espera más que el TTL:<pre data-lang="bash"><code>GHOST_FILTER=false docker compose up -d app
+docker compose ps app        # espera a healthy
+curl -s -X PUT http://localhost:8080/api/drivers/60/position \
+  -H "Content-Type: application/json" -d '{"lat": 4.6500, "lon": -74.0600}'
+sleep 30
+curl -s "http://localhost:8080/api/drivers/nearby?lat=4.65&amp;lon=-74.06&amp;radius=500"
+docker compose exec redis redis-cli ZSCORE drivers:seen 60</code></pre>
+</p><p><b>Qué tiene que pasar.</b> El 60 sigue en la lista, a unos pocos metros, y <code>ZSCORE</code> devuelve la hora de hace 30 segundos en milisegundos. <b>Por qué importa.</b> Le asignarías un pedido a alguien que no lo va a ver. Deshaz con <code>docker compose up -d app</code>: el 60 desaparece de la respuesta de inmediato y, a los pocos segundos, el log dice <code>barridos 1 repartidores sin señal</code> (o más, si quedaban otros).</p>
+</aside>
+<h3 id="comprueba-redis">Falla: Redis se cae</h3>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 3: sin Redis, pero contestando</p>
+<p><b>Provócala.</b> Con repartidores moviéndose (<code>sh scripts/mover.sh 20 60</code> en otra terminal), detén Redis:<pre data-lang="bash"><code>docker compose stop redis
+curl -s -w "\n%{time_total} s\n" "http://localhost:8080/api/drivers/nearby?lat=4.65&amp;lon=-74.06&amp;radius=2000"
+docker compose logs --tail 5 app</code></pre>
+</p><p><b>Qué tiene que pasar.</b> La respuesta llega con <code>"source": "postgres"</code> y los mismos repartidores, tarda como mucho alrededor de medio segundo más que antes, y el log dice <code>cercanos desde PostgreSQL</code>. Las posiciones nuevas siguen entrando, con <code>live: false</code>. <b>Por qué importa.</b> La función que más importa sigue viva cuando se cae la pieza que la hacía rápida. Pero toda la carga que iba a Redis ahora va a la base: en un sistema real hay que saber si la aguanta. Deshaz con <code>docker compose start redis</code>. Redis vuelve vacío y se llena solo con la siguiente ronda de reportes.</p>
+</aside>
+<h3 id="comprueba-lote">Falla: el lote perdido</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 168" role="img" aria-labelledby="fa1716t fa1716d">
+<title id="fa1716t">El lote que se pierde y el que no</title>
+<desc id="fa1716d">Cinco posiciones esperan en la cola. Si el proceso muere con SIGKILL, el historial queda con cero filas. Si recibe SIGTERM, vacía la cola antes de salir y quedan las cinco.</desc>
+<defs><marker id="fa1716a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-group" x="20" y="22" text-anchor="start">docker compose kill: SIGKILL</text>
+<rect class="dg-layer" x="20" y="30" width="180" height="44" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="110" y="57" text-anchor="middle">5 PUT, 202</text>
+<rect class="dg-layer" x="250" y="30" width="180" height="44" rx="8" style="--c: var(--l-queue)"/><text class="dg-label" x="340" y="57" text-anchor="middle">cola en memoria</text>
+<rect class="dg-layer" x="480" y="30" width="100" height="44" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="530" y="57" text-anchor="middle">muere</text>
+<rect class="dg-warnbox" x="610" y="30" width="140" height="44" rx="8"/><text class="dg-label" x="680" y="57" text-anchor="middle">0 filas</text>
+<path class="dg-edge" d="M202 52 H246" marker-end="url(#fa1716a)"/>
+<path class="dg-edge" d="M432 52 H476" marker-end="url(#fa1716a)"/>
+<path class="dg-edge" d="M582 52 H606" marker-end="url(#fa1716a)"/>
+<text class="dg-group" x="20" y="102" text-anchor="start">docker compose stop: SIGTERM</text>
+<rect class="dg-layer" x="20" y="110" width="180" height="44" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="110" y="137" text-anchor="middle">5 PUT, 202</text>
+<rect class="dg-layer" x="250" y="110" width="180" height="44" rx="8" style="--c: var(--l-queue)"/><text class="dg-label" x="340" y="137" text-anchor="middle">cola en memoria</text>
+<rect class="dg-layer" x="480" y="110" width="100" height="44" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="530" y="137" text-anchor="middle">vacía la cola</text>
+<rect class="dg-layer" x="610" y="110" width="140" height="44" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="680" y="137" text-anchor="middle">5 filas</text>
+<path class="dg-edge" d="M202 132 H246" marker-end="url(#fa1716a)"/>
+<path class="dg-edge" d="M432 132 H476" marker-end="url(#fa1716a)"/>
+<path class="dg-edge" d="M582 132 H606" marker-end="url(#fa1716a)"/>
+</svg>
+</div>
+<figcaption><b>Figura A17.16.</b> Las cinco requests recibieron 202 en los dos casos. El 202 promete que se aceptó, no que ya está en disco.</figcaption>
+</figure>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 4: un 202 que no llegó a disco</p>
+<p><b>Provócala.</b> Agranda la ventana del lote a un minuto, manda cinco posiciones y mata el proceso:<pre data-lang="bash"><code>FLUSH_EVERY=60s docker compose up -d app
+docker compose ps app        # espera a healthy
+for i in 101 102 103 104 105; do
+  curl -s -X PUT http://localhost:8080/api/drivers/$i/position \
+    -H "Content-Type: application/json" -d '{"lat": 4.65, "lon": -74.06}'; echo
+done
+curl -s http://localhost:8080/api/history/stats
+docker compose kill app
+./scripts/psql.sh -c "SELECT count(*) FROM driver_history WHERE driver_id BETWEEN 101 AND 105"</code></pre>
+</p><p><b>Qué tiene que pasar.</b> Las cinco responden 202, los contadores muestran <code>pending: 5</code> y, después del <code>kill</code>, la cuenta es 0. Repite todo cambiando <code>kill</code> por <code>stop</code>: ahora son 5, porque el apagado vacía la cola. <b>Por qué importa.</b> Es el precio del write-behind, y hay que decidirlo a sabiendas: para un recorrido, perder un segundo es aceptable; para un cobro, no. Deshaz con <code>docker compose up -d app</code>, sin la variable.</p>
+</aside>
+<h3 id="comprueba-base">Falla: la base se cae y vuelve</h3>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 5: el buffer aguanta</p>
+<p><b>Provócala.</b> Detén PostgreSQL mientras se mueven repartidores y mira los contadores dos veces:<pre data-lang="bash"><code>docker compose stop postgres
+curl -s http://localhost:8080/api/history/stats ; sleep 10
+curl -s http://localhost:8080/api/history/stats
+docker compose start postgres ; sleep 10
+curl -s http://localhost:8080/api/history/stats</code></pre>
+</p><p><b>Qué tiene que pasar.</b> Con la base detenida, <code>pending</code> y <code>failedBatches</code> suben y los PUT siguen respondiendo 202. Al volver, <code>written</code> alcanza a <code>accepted</code> y <code>pending</code> baja a cerca de cero. Los cercanos siguen saliendo de Redis. <b>Por qué importa.</b> La escritura a disco se atrasa sin que el repartidor lo note. Con 10&#8239;000 lugares y 100 posiciones por segundo, la caída puede durar unos 100 segundos antes de empezar a rechazar. No hay nada que deshacer.</p>
+</aside>
+<h3 id="comprueba-fila">Falla: una fila que la base rechaza</h3>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 140" role="img" aria-labelledby="fa1717t fa1717d">
+<title id="fa1717t">Una fila mala dentro de un lote</title>
+<desc id="fa1717d">La posición de un repartidor que no existe hace fallar la transacción entera. El escritor la repite de a una: entran las buenas y se descarta solo la mala.</desc>
+<defs><marker id="fa1717a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" x="20" y="40" width="220" height="56" rx="8" style="--c: var(--l-queue)"/><text class="dg-label" x="130" y="64" text-anchor="middle">lote: 1, 999, 2</text><text class="dg-tiny dg-mono" x="130" y="80" text-anchor="middle">una transacción</text>
+<rect class="dg-warnbox" x="300" y="40" width="190" height="56" rx="8"/><text class="dg-label" x="395" y="64" text-anchor="middle">falla la FK</text><text class="dg-tiny dg-mono" x="395" y="80" text-anchor="middle">ninguna entra</text>
+<rect class="dg-layer" x="550" y="14" width="200" height="44" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="650" y="41" text-anchor="middle">de a una: 1 y 2 entran</text>
+<rect class="dg-warnbox" x="550" y="80" width="200" height="44" rx="8"/><text class="dg-label" x="650" y="107" text-anchor="middle">999 se descarta</text>
+<path class="dg-edge" d="M242 68 H296" marker-end="url(#fa1717a)"/>
+<path class="dg-edge" d="M492 58 H520 V36 H546" marker-end="url(#fa1717a)"/>
+<path class="dg-edge" d="M492 78 H520 V102 H546" marker-end="url(#fa1717a)"/>
+</svg>
+</div>
+<figcaption><b>Figura A17.17.</b> Sin el segundo intento, una sola fila imposible frenaría el historial de todos para siempre.</figcaption>
+</figure>
+<aside class="callout callout--fail">
+<p class="callout-label">Falla 6: el repartidor 999</p>
+<p><b>Provócala.</b> La API no comprueba que el repartidor exista; la base sí. Manda uno que no existe:<pre data-lang="bash"><code>curl -s -X PUT http://localhost:8080/api/drivers/999/position \
+  -H "Content-Type: application/json" -d '{"lat": 4.65, "lon": -74.06}'
+sleep 3
+curl -s http://localhost:8080/api/history/stats
+docker compose logs --tail 5 app</code></pre>
+</p><p><b>Qué tiene que pasar.</b> <code>discarded</code> sube en 1, el log dice <code>posición descartada, repartidor 999</code> y el resto se sigue escribiendo. Además, el 999 aparece en <code>nearby</code>: Redis no sabe de claves foráneas. <b>Por qué importa.</b> Un lote es todo o nada. Sin separar la fila mala, el escritor reintentaría el mismo lote para siempre. En producción, el id sale del token del repartidor y este caso no llega. Sácalo del mapa con <code>curl -X DELETE http://localhost:8080/api/drivers/999/position</code>.</p>
+</aside>
+<h2 id="hilos">La versión con hilos</h2>
+<p>El <code>PUT</code> ya corre en muchos hilos a la vez: <code>ArrayBlockingQueue</code> es segura para eso y los contadores son <code>Atomic</code>. Donde hay un solo hilo es en la escritura. Con un lote por segundo sobra; deja de sobrar cuando un lote tarda en escribirse más de lo que tarda en llenarse el siguiente, y entonces <code>pending</code> crece sin parar. La teoría de las race conditions y los pools es de la guía AH, "Hilos en Java".</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 236" role="img" aria-labelledby="fa1718t fa1718d">
+<title id="fa1718t">Un escritor por partición</title>
+<desc id="fa1718d">offer reparte cada posición según el id del repartidor módulo cuatro. Cada partición tiene su cola y su hilo virtual, y las cuatro escriben en PostgreSQL a la vez.</desc>
+<defs><marker id="fa1718a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<rect class="dg-layer" x="20" y="90" width="130" height="56" rx="8" style="--c: var(--l-client)"/><text class="dg-label" x="85" y="114" text-anchor="middle">offer()</text><text class="dg-tiny dg-mono" x="85" y="130" text-anchor="middle">id mod 4</text>
+<rect class="dg-layer" x="230" y="16" width="200" height="40" rx="8" style="--c: var(--l-queue)"/><text class="dg-label" x="330" y="41" text-anchor="middle">cola 0: ids ≡ 0</text>
+<rect class="dg-layer" x="490" y="16" width="140" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="560" y="41" text-anchor="middle">hilo virtual 0</text>
+<path class="dg-edge" d="M152 118 H190 V36 H226" marker-end="url(#fa1718a)"/>
+<path class="dg-edge" d="M432 36 H486" marker-end="url(#fa1718a)"/>
+<path class="dg-edge" d="M632 36 H668 V118 H696" marker-end="url(#fa1718a)"/>
+<rect class="dg-layer" x="230" y="70" width="200" height="40" rx="8" style="--c: var(--l-queue)"/><text class="dg-label" x="330" y="95" text-anchor="middle">cola 1: ids ≡ 1</text>
+<rect class="dg-layer" x="490" y="70" width="140" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="560" y="95" text-anchor="middle">hilo virtual 1</text>
+<path class="dg-edge" d="M152 118 H190 V90 H226" marker-end="url(#fa1718a)"/>
+<path class="dg-edge" d="M432 90 H486" marker-end="url(#fa1718a)"/>
+<path class="dg-edge" d="M632 90 H668 V118 H696" marker-end="url(#fa1718a)"/>
+<rect class="dg-layer" x="230" y="124" width="200" height="40" rx="8" style="--c: var(--l-queue)"/><text class="dg-label" x="330" y="149" text-anchor="middle">cola 2: ids ≡ 2</text>
+<rect class="dg-layer" x="490" y="124" width="140" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="560" y="149" text-anchor="middle">hilo virtual 2</text>
+<path class="dg-edge" d="M152 118 H190 V144 H226" marker-end="url(#fa1718a)"/>
+<path class="dg-edge" d="M432 144 H486" marker-end="url(#fa1718a)"/>
+<path class="dg-edge" d="M632 144 H668 V118 H696" marker-end="url(#fa1718a)"/>
+<rect class="dg-layer" x="230" y="178" width="200" height="40" rx="8" style="--c: var(--l-queue)"/><text class="dg-label" x="330" y="203" text-anchor="middle">cola 3: ids ≡ 3</text>
+<rect class="dg-layer" x="490" y="178" width="140" height="40" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="560" y="203" text-anchor="middle">hilo virtual 3</text>
+<path class="dg-edge" d="M152 118 H190 V198 H226" marker-end="url(#fa1718a)"/>
+<path class="dg-edge" d="M432 198 H486" marker-end="url(#fa1718a)"/>
+<path class="dg-edge" d="M632 198 H668 V118 H696" marker-end="url(#fa1718a)"/>
+<rect class="dg-layer" x="700" y="90" width="60" height="56" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="730" y="123" text-anchor="middle">PG</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.18.</b> Un repartidor siempre cae en la misma cola: su orden se conserva y dos hilos nunca se disputan su fila.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/main/java/lab/cerca/history/ParallelBatchWriter.java"><code>package lab.cerca.history;
+
+import java.util.List;
+import java.util.stream.IntStream;
+
+import lab.cerca.AppProps;
+import org.springframework.context.SmartLifecycle;
+
+/**
+ * La versión con hilos: una partición por hilo virtual, cada una con su cola.
+ * Un repartidor cae siempre en la misma, así que sus posiciones se escriben en orden
+ * y dos hilos nunca bloquean la misma fila de driver_last.
+ */
+public class ParallelBatchWriter implements PositionWriter, SmartLifecycle {
+
+    private final List&lt;BatchWriter&gt; partitions;
+
+    ParallelBatchWriter(PositionStore store, AppProps.History h) {
+        int n = h.threads();
+        this.partitions = IntStream.range(0, n)
+                .mapToObj(i -&gt; new BatchWriter(store, h.capacity() / n, h.batchSize(), h.flushEvery(),
+                        h.background(), Thread.ofVirtual().name("history-writer-" + i).factory()))
+                .toList();
+    }
+
+    @Override
+    public boolean offer(Position position) {
+        return partitions.get(Math.floorMod(position.driverId(), partitions.size())).offer(position);
+    }
+
+    @Override
+    public void flushNow() {
+        partitions.forEach(BatchWriter::flushNow);
+    }
+
+    @Override
+    public Stats stats() {
+        return partitions.stream().map(BatchWriter::stats).reduce(Stats::plus).orElseThrow();
+    }
+
+    @Override
+    public void start() {
+        partitions.forEach(BatchWriter::start);
+    }
+
+    @Override
+    public void stop() {
+        // En paralelo: el apagado tarda lo que la partición más lenta, no la suma de todas.
+        List&lt;Thread&gt; stoppers = partitions.stream()
+                .map(p -&gt; Thread.ofVirtual().start(p::stop))
+                .toList();
+        for (Thread t : stoppers) {
+            try {
+                t.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    @Override
+    public boolean isRunning() {
+        return partitions.stream().anyMatch(BatchWriter::isRunning);
+    }
+
+    @Override
+    public int getPhase() {
+        return 0;
+    }
+}</code></pre>
+<p>No cambia nada más: <code>HistoryConfig</code>, que ya tienes, elige este bean con <code>app.history.writer=parallel</code>. Cada partición es un <code>BatchWriter</code> entero, con su cola, sus reintentos y su apagado. Los hilos son virtuales: casi todo el tiempo están esperando a la red.</p>
+<pre data-lang="bash"><code>HISTORY_WRITER=parallel HISTORY_THREADS=4 docker compose up -d app</code></pre>
+<dl class="pj-why">
+<div><dt>La decisión</dt><dd>Repartir por repartidor: cada id tiene un único hilo que lo escribe.</dd></div>
+<div><dt>Lo que descartas</dt><dd>Varios hilos sacando de una sola cola. Reparte mejor la carga, pero dos lotes con el mismo repartidor pueden confirmarse en cualquier orden, y quedan el <code>WHERE</code> del upsert y el orden de las filas como únicas defensas.</dd></div>
+<div><dt>Qué puede salir mal</dt><dd>Cuatro colas de 2&#8239;500 en lugar de una de 10&#8239;000: una partición cargada rechaza aunque las otras estén vacías. Y más hilos que conexiones del pool de Hikari (10) solo agregan espera.</dd></div>
+</dl>
+<h3 id="hilos-fallas">Las fallas de concurrencia, con JUnit</h3>
+<p>Cuatro pruebas. Ocho hilos ofrecen 200 posiciones cada uno, soltados a la vez con un <code>CountDownLatch</code>, y ninguna se pierde. Con 1&#8239;000 posiciones de 10 repartidores, la última guardada es la más nueva. Dos transacciones que bloquean dos filas en orden contrario, detenidas en un <code>CyclicBarrier</code> con una fila cada una, terminan con una abortada. Y las mismas filas en el orden que produce <code>latestPerDriver</code>, 50 veces seguidas, no fallan nunca. El <code>@Timeout</code> convierte un cuelgue en una prueba roja.</p>
+<figure class="figure">
+<div class="figure-frame">
+<svg viewBox="0 0 770 220" role="img" aria-labelledby="fa1719t fa1719d">
+<title id="fa1719t">Deadlock por el orden de las filas</title>
+<desc id="fa1719d">A la izquierda, cada transacción tiene una fila y espera la de la otra. A la derecha, las dos piden primero la fila 1: una espera y ninguna se traba.</desc>
+<defs><marker id="fa1719a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="dg-arrow"/></marker></defs>
+<text class="dg-group" x="20" y="22" text-anchor="start">Orden contrario: ciclo</text>
+<rect class="dg-layer" x="20" y="40" width="110" height="44" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="75" y="67" text-anchor="middle">T1</text>
+<rect class="dg-layer" x="20" y="140" width="110" height="44" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="75" y="167" text-anchor="middle">T2</text>
+<rect class="dg-layer" x="230" y="40" width="110" height="44" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="285" y="67" text-anchor="middle">fila 1</text>
+<rect class="dg-layer" x="230" y="140" width="110" height="44" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="285" y="167" text-anchor="middle">fila 2</text>
+<path class="dg-edge" d="M132 62 H226" marker-end="url(#fa1719a)"/><text class="dg-tiny" x="180" y="54" text-anchor="middle">tiene</text>
+<path class="dg-edge" d="M132 162 H226" marker-end="url(#fa1719a)"/><text class="dg-tiny" x="180" y="178" text-anchor="middle">tiene</text>
+<path class="dg-edge" stroke-dasharray="6 4" d="M76 86 L232 136" marker-end="url(#fa1719a)"/>
+<path class="dg-edge" stroke-dasharray="6 4" d="M76 138 L232 88" marker-end="url(#fa1719a)"/>
+<text class="dg-group" x="400" y="22" text-anchor="start">Mismo orden: fila de espera</text>
+<rect class="dg-layer" x="400" y="90" width="100" height="44" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="450" y="117" text-anchor="middle">T2</text>
+<rect class="dg-layer" x="540" y="90" width="80" height="44" rx="8" style="--c: var(--l-service)"/><text class="dg-label" x="580" y="117" text-anchor="middle">T1</text>
+<rect class="dg-layer" x="660" y="90" width="90" height="44" rx="8" style="--c: var(--l-db)"/><text class="dg-label" x="705" y="117" text-anchor="middle">fila 1</text>
+<path class="dg-edge" stroke-dasharray="6 4" d="M502 112 H536" marker-end="url(#fa1719a)"/>
+<path class="dg-edge" d="M622 112 H656" marker-end="url(#fa1719a)"/>
+<text class="dg-tiny" x="575" y="162" text-anchor="middle">T1 termina y T2 sigue</text>
+<text class="dg-tiny" x="180" y="208" text-anchor="middle">punteado: espera</text>
+</svg>
+</div>
+<figcaption><b>Figura A17.19.</b> Un <dfn data-term="deadlock">deadlock</dfn> necesita un ciclo. Ordenar las filas lo impide.</figcaption>
+</figure>
+<pre data-lang="java" data-file="src/test/java/lab/cerca/history/ConcurrencyTest.java"><code>package lab.cerca.history;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import lab.cerca.AppProps;
+import lab.cerca.IntegrationTest;
+import lab.cerca.geo.GeoPoint;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@Timeout(60)
+class ConcurrencyTest extends IntegrationTest {
+
+    private static final Instant T0 = Instant.parse("2026-01-15T12:00:00Z");
+    private static final GeoPoint HERE = new GeoPoint(4.6500, -74.0600);
+
+    @Autowired private PositionStore store;
+    @Autowired private TransactionTemplate tx;
+
+    private static Position at(int driver, int n) {
+        return new Position(driver, HERE, T0.plusMillis(n));
+    }
+
+    private ParallelBatchWriter parallel() {
+        return new ParallelBatchWriter(store,
+                new AppProps.History("parallel", 4, 10_000, 100, Duration.ofMillis(50), true));
+    }
+
+    @Test
+    void eightThreadsOfferingAndNothingIsLost() throws Exception {
+        ParallelBatchWriter writers = parallel();
+        writers.start();
+        CountDownLatch go = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(8)) {
+            List&lt;Future&lt;?&gt;&gt; futures = new ArrayList&lt;&gt;();
+            for (int t = 0; t &lt; 8; t++) {
+                int thread = t;
+                futures.add(pool.submit(() -&gt; {
+                    go.await();
+                    for (int i = 0; i &lt; 200; i++) {
+                        int n = thread * 200 + i;
+                        writers.offer(at(1 + n % 200, n));
+                    }
+                    return null;
+                }));
+            }
+            go.countDown();
+            for (Future&lt;?&gt; f : futures) {
+                f.get(30, TimeUnit.SECONDS);
+            }
+        }
+        writers.stop();   // vacía las cuatro colas antes de volver
+
+        assertThat(count("driver_history")).isEqualTo(1_600);
+        assertThat(writers.stats().written()).isEqualTo(1_600);
+        assertThat(writers.stats().pending()).isZero();
+    }
+
+    @Test
+    void theLastPositionIsTheNewestAfterParallelWrites() {
+        ParallelBatchWriter writers = parallel();
+        writers.start();
+        for (int n = 0; n &lt; 1_000; n++) {
+            writers.offer(at(1 + n % 10, n));
+        }
+        writers.stop();
+
+        var newest = jdbc.sql("SELECT recorded_at FROM driver_last WHERE driver_id = 10")
+                .query(java.time.OffsetDateTime.class).single();
+        assertThat(newest.toInstant()).isEqualTo(T0.plusMillis(999));
+    }
+
+    /** Dos transacciones que tocan las mismas filas en orden contrario: PostgreSQL aborta una. */
+    @Test
+    void oppositeOrderDeadlocks() throws Exception {
+        store.write(List.of(at(1, 0), at(2, 0)));
+        CyclicBarrier bothHoldOne = new CyclicBarrier(2);
+        int failures = 0;
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Future&lt;?&gt; a = pool.submit(() -&gt; lockBoth(1, 2, bothHoldOne));
+            Future&lt;?&gt; b = pool.submit(() -&gt; lockBoth(2, 1, bothHoldOne));
+            for (Future&lt;?&gt; f : List.of(a, b)) {
+                try {
+                    f.get(30, TimeUnit.SECONDS);
+                } catch (ExecutionException e) {
+                    assertThat(e.getCause()).isInstanceOf(PessimisticLockingFailureException.class);
+                    failures++;
+                }
+            }
+        }
+        assertThat(failures).isEqualTo(1);
+    }
+
+    /** El mismo orden, el que da latestPerDriver: una espera a la otra y las dos terminan. */
+    @Test
+    void sortedBatchesNeverDeadlock() throws Exception {
+        CyclicBarrier start = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            List&lt;Future&lt;?&gt;&gt; futures = new ArrayList&lt;&gt;();
+            for (int t = 0; t &lt; 2; t++) {
+                boolean reversed = t == 1;
+                futures.add(pool.submit(() -&gt; {
+                    start.await(10, TimeUnit.SECONDS);
+                    for (int round = 0; round &lt; 50; round++) {
+                        int n = round * 10 + (reversed ? 1 : 0);
+                        List&lt;Position&gt; batch = reversed
+                                ? List.of(at(2, n), at(1, n))
+                                : List.of(at(1, n), at(2, n));
+                        store.write(batch);
+                    }
+                    return null;
+                }));
+            }
+            for (Future&lt;?&gt; f : futures) {
+                f.get(30, TimeUnit.SECONDS);
+            }
+        }
+        assertThat(count("driver_history")).isEqualTo(200);
+    }
+
+    private void lockBoth(int first, int second, CyclicBarrier barrier) {
+        tx.executeWithoutResult(status -&gt; {
+            lock(first);
+            try {
+                barrier.await(10, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            lock(second);
+        });
+    }
+
+    private void lock(int driver) {
+        jdbc.sql("UPDATE driver_last SET recorded_at = recorded_at WHERE driver_id = ?").param(driver).update();
+    }
+}</code></pre>
+<pre data-lang="bash"><code>mvn test -Dtest=ConcurrencyTest</code></pre>
+<p>Tienen que pasar las cuatro. Para ver que las pruebas detectan algo, cambia el <code>new TreeMap&lt;&gt;()</code> de <code>latestPerDriver</code> por un <code>new LinkedHashMap&lt;&gt;()</code> (con su import) y vuelve a correrlas: <code>sortedBatchesNeverDeadlock</code> debería empezar a fallar con un error de bloqueo, porque las dos tareas ya no piden las filas en el mismo orden. Si en una corrida pasa igual, córrela otra vez: depende de que las dos transacciones se crucen. Vuelve a dejar el <code>TreeMap</code>.</p>
+<p>¿Cuándo importa el orden si cada repartidor tiene un solo hilo? Cuando corren dos instancias de la aplicación: cada una tiene su escritor, las dos pueden tocar las mismas filas, y el orden por id es lo que evita que se traben.</p>
+<div class="table-wrap">
+<table class="t">
+<thead><tr><th></th><th>Un escritor</th><th>Uno por partición</th></tr></thead>
+<tbody>
+<tr><td>Hilos que escriben</td><td>1</td><td>4 (<code>HISTORY_THREADS</code>)</td></tr>
+<tr><td>Orden por repartidor</td><td>Por la cola única</td><td>Por la partición</td></tr>
+<tr><td>Transacciones a la vez</td><td>1</td><td>Hasta 4</td></tr>
+<tr><td>Capacidad del buffer</td><td>10&#8239;000 compartidos</td><td>2&#8239;500 por partición</td></tr>
+<tr><td>Filas por lote</td><td>Todas las que junte</td><td>Unas cuatro veces menos</td></tr>
+<tr><td>Cuándo conviene</td><td>Por defecto</td><td>Cuando <code>pending</code> crece con la base sana</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="repositorio">Tu repositorio</h2>
+<div class="pj-repo" data-repo="a17">
+<p class="pj-repo-head">Sube el proyecto a un repositorio propio, por ejemplo <code>a17-cerca</code>, y pega aquí el enlace.</p>
+<ul class="pj-checks">
+<li data-check="verify">Las veintiuna pruebas pasan con <code>mvn verify</code>.</li>
+<li data-check="indice">Comparaste los dos planes: con <code>&lt;-&gt;</code> aparece <code>places_pos_gist</code> y con <code>ST_Distance</code>, un <code>Seq Scan</code>.</li>
+<li data-check="invertidas">Mandaste las coordenadas al revés y encontraste al repartidor a miles de kilómetros.</li>
+<li data-check="fantasma">Viste al repartidor fantasma sin el filtro, y cómo desaparece con él.</li>
+<li data-check="redis">Con Redis detenido, los cercanos salieron de PostgreSQL.</li>
+<li data-check="lote">Perdiste un lote con <code>kill</code> y lo conservaste con <code>stop</code>.</li>
+<li data-check="base">Detuviste PostgreSQL y el buffer se vació al volver.</li>
+<li data-check="hilos">Corriste <code>ConcurrencyTest</code> y la viste fallar al quitar el orden.</li>
+</ul>
+</div>
+<h2 id="conectar">Cómo conectar</h2>
+<ul class="pj-connect">
+<li>
+<p class="pj-connect-title">Con A00, el laboratorio</p>
+<p>Es la misma división: la aplicación entra por PgBouncer en modo transaction y Flyway va directo. Lo nuevo es la imagen de PostgreSQL, que trae PostGIS; las demás piezas de <a href="a00-laboratorio.html">A00</a> no cambian.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con A01, detrás de Nginx</p>
+<p>Dos réplicas detrás de <a href="a01-nginx.html">Nginx</a> comparten Redis, así que responden lo mismo. Cada una tiene su buffer: ahí es donde el orden por id de <code>PositionStore</code> empieza a importar.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con A03, caché que aguanta un pico</p>
+<p>Los lugares cercanos a una esquina concurrida se piden miles de veces. Se pueden cachear redondeando las coordenadas a una celda, como en <a href="a03-cache.html">A03</a>, a cambio de que la respuesta sea la de la celda y no la del punto exacto.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con A07, Kubernetes</p>
+<p>El vaciado del buffer depende de que el pod reciba SIGTERM y tenga tiempo: el período de gracia de <a href="a07-kubernetes.html">A07</a> tiene que ser mayor que lo que tarda el último lote.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con A09, colas</p>
+<p>Si perder un lote no es aceptable, pon un stream de Redis entre el PUT y el escritor, como el de <a href="a09-colas.html">A09</a>: la posición queda pendiente hasta el <code>XACK</code>, y la clave primaria del historial ya absorbe las repeticiones.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con A10, cuando Redis se cae</p>
+<p>Un <a href="a10-circuit-breaker.html">circuit breaker</a> delante de Redis evita que cada request pague el timeout antes de ir a PostgreSQL.</p>
+</li>
+<li>
+<p class="pj-connect-title">Con A14, observabilidad</p>
+<p><code>pending</code>, <code>rejected</code> y <code>discarded</code> son las tres métricas que merecen una alerta. Con <a href="a14-observabilidad.html">A14</a> dejan de ser un endpoint que alguien tiene que mirar.</p>
+</li>
+</ul>
+
+    </article>
+
+    <nav class="pager content" data-project-pager aria-label="Proyecto anterior y siguiente"></nav>
+  </main>
+
+  <aside class="toc" data-toc-host aria-label="En esta página"></aside>
+</div>
+
+<script src="../assets/js/core/sd.js"></script>
+<script src="../assets/js/data/course.data.js"></script>
+<script src="../assets/js/data/glossary.data.js"></script>
+<script src="../assets/js/data/projects.data.js"></script>
+<script src="../assets/js/data/projects/a17.data.js"></script>
+<script src="../assets/js/core/progress.js"></script>
+<script src="../assets/js/core/nav.js"></script>
+<script src="../assets/js/core/glossary.js"></script>
+<script src="../assets/js/core/quiz.js"></script>
+<script src="../assets/js/core/exercise.js"></script>
+<script src="../assets/js/pages/project-state.js"></script>
+<script src="../assets/js/pages/project-guide.js"></script>
+</body>
+</html>
