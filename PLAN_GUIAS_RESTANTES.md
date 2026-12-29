@@ -21,7 +21,7 @@ El orden de la fila es el orden de merge. Las oleadas solo ordenan los merges.
 | 3 | ML07 | `feat/guia-ml07-bandits` | ML04 | Publicada el 2026-12-28 |
 | 4 | A22 | `feat/guia-a22-cuotas` | A14 | Publicada el 2026-12-28 |
 | 4 | A23 | `feat/guia-a23-whatsapp` | A09 | Publicada el 2026-12-28 |
-| 4 | ML08 | `feat/guia-ml08-ab` | ML04 | Pendiente |
+| 4 | ML08 | `feat/guia-ml08-ab` | ML04 | Publicada el 2026-12-28 |
 | 5 | A24 | `feat/guia-a24-twitter` | A09 | Pendiente |
 | 5 | A25 | `feat/guia-a25-docs` | A11 | Pendiente |
 | 5 | A26 | `feat/guia-a26-cdn` | A11 | Pendiente |
