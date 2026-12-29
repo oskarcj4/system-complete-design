@@ -102,7 +102,7 @@ SD.data.projects = {
           excuse: 'La misma taquilla, sin barrido obligatorio y sin reembolsos por tiempo.',
           learn: 'Cada apartado como un rango de tiempo y una exclusion constraint con btree_gist que prohíbe que dos se pisen, vencimientos que no escriben nada, autorizar y capturar con capture_method=manual, cancelar la retención cuando el asiento se perdió, la prórroga de 3D Secure por adelantado, y la comparación con A27 con el worker apagado.',
           stack: ['Stripe (modo de prueba)', 'Stripe CLI', 'PostgreSQL + PgBouncer', 'btree_gist', 'Redis Pub/Sub', 'SSE'] },
-        { id: 'a16', num: 'A16', title: 'Búsqueda', tier: 'core', status: 'proposed', repo: '', mods: ['m05', 'm30'], front: false,
+        { id: 'a16', num: 'A16', title: 'Búsqueda', tier: 'core', status: 'ready', href: 'proyectos/a16-busqueda.html', repo: '', repoName: 'a16-busqueda', mods: ['m05', 'm30'], front: false,
           excuse: 'Un buscador de recetas.',
           learn: 'Primero lo que alcanza con PostgreSQL (tsvector, GIN y pg_trgm); después Elasticsearch alimentado por un outbox, un analizador para español, autocompletado, ajuste de relevancia y reindexar sin cortes con alias.',
           stack: ['Elasticsearch', 'PostgreSQL + PgBouncer'] },
