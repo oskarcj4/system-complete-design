@@ -63,16 +63,15 @@ def fig_arq():
         box(600, 30, 160, 56, "Stripe", "modo de prueba", layer="external"),
         box(10, 200, 130, 56, "tienda", "recibe el aviso", layer="client"),
         box(450, 110, 120, 56, "primario", "PostgreSQL", layer="db"),
-        box(640, 190, 120, 56, "réplica", "solo lectura", layer="db"),
+        box(450, 200, 120, 56, "réplica", "atiende los GET", layer="db"),
         arrow("M140 50 H226"), text(183, 42, "REST + clave"),
         arrow("M390 40 H596"), text(495, 32, "PaymentIntent"),
         arrow("M600 70 H394"), text(495, 84, "webhook firmado"),
         arrow("M370 96 L450 122"), text(428, 102, "SQL", anchor="start"),
         arrow("M370 190 L450 156"), text(428, 188, "SQL", anchor="start"),
         arrow("M230 228 H144"), text(187, 220, "HMAC"),
-        arrow("M570 150 L640 196"), text(618, 164, "WAL", anchor="start"),
-        arrow("M390 74 C520 90 560 210 636 220", "dg-feedback"), text(526, 236, "lecturas"),
-        arrow("M390 250 C500 300 690 150 690 90", "dg-feedback"), text(540, 292, "resolver y conciliar"),
+        arrow("M510 168 V196"), text(518, 186, "WAL", anchor="start"),
+        arrow("M330 268 C420 305 690 300 690 90", "dg-feedback"), text(660, 275, "resolver y conciliar", anchor="start"),
     ]
     return figure(svg("fc1arq", 770, 305, "Las piezas de la pasarela",
                       "Un comercio llama a la api, que cobra en Stripe y guarda en el primario. La réplica copia el WAL y "
@@ -115,7 +114,7 @@ def fig_estados():
         box(640, 110, 120, 56, "refunded", "devuelto", mono=True),
         arrow("M110 108 C140 60 190 48 246 48"),
         arrow("M152 138 H446"), text(250, 130, "Stripe dice que sí"),
-        arrow("M110 168 C150 250 300 248 446 248"), text(230, 228, "Stripe dice que no"),
+        arrow("M110 168 C150 250 300 248 446 248"), text(260, 270, "Stripe dice que no"),
         arrow("M392 50 C450 50 500 70 510 106"), text(486, 62, "después: sí", anchor="start"),
         arrow("M330 78 C340 170 380 225 446 236"), text(326, 184, "después: no", anchor="end"),
         arrow("M592 138 H636"),
@@ -270,11 +269,11 @@ def fig_concilia():
 def fig_hilos():
     p = [text(20, 22, "Secuencial: la espera total es la suma", "dg-group", "start")]
     for i in range(8):
-        p.append(box(20 + i * 92, 34, 86, 36, f"retrieve {i + 1}", mono=True))
+        p.append(box(20 + i * 92, 34, 86, 36, f"pago {i + 1}", mono=True))
     p.append(text(20, 112, "Con Semaphore(4): cuatro a la vez, el mismo trabajo en dos tandas", "dg-group", "start"))
     for i in range(8):
         col, row = divmod(i, 4)
-        p.append(box(20 + col * 92, 124 + row * 42, 86, 36, f"retrieve {i + 1}", layer="service", mono=True))
+        p.append(box(20 + col * 92, 124 + row * 42, 86, 36, f"pago {i + 1}", layer="service", mono=True))
     p.append(box(300, 124, 450, 162, "un solo hilo escribe en la base",
                  ("los hilos virtuales solo preguntan", "el resultado se recorre en el orden de entrada",
                   "un plazo por lote evita quedar colgado"), cls="dg-ok"))
