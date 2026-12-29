@@ -1,9 +1,11 @@
 #!/bin/bash
-# Lo que comparten los demás scripts. Necesitan bash, curl y uuidgen o /proc (en Windows, Git Bash).
+# Lo que comparten los demás scripts. Necesitan bash y curl (en Windows, Git Bash).
 BASE=${BASE:-http://127.0.0.1:8021}
 
 uuid() {
-  if command -v uuidgen >/dev/null; then uuidgen; else cat /proc/sys/kernel/random/uuid; fi
+  # Un UUID v4 con $RANDOM: Git Bash no trae uuidgen. Alcanza para un laboratorio, no para un secreto.
+  printf '%04x%04x-%04x-4%03x-%04x-%04x%04x%04x\n' $RANDOM $RANDOM $RANDOM $((RANDOM % 4096)) \
+    $((RANDOM % 16384 + 32768)) $RANDOM $RANDOM $RANDOM
 }
 
 new_conversation() {
