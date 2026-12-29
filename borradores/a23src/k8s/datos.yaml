@@ -1,0 +1,93 @@
+# PostgreSQL, PgBouncer y Redis dentro del clúster, de una sola réplica cada uno.
+# Es un laboratorio de gateways: la alta disponibilidad de los datos queda fuera.
+apiVersion: v1
+kind: Secret
+metadata: { name: db, namespace: chat }
+stringData:
+  password: app          # credencial de juguete
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: postgres, namespace: chat }
+spec:
+  selector: { matchLabels: { app: postgres } }
+  strategy: { type: Recreate }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:18
+          env:
+            - { name: POSTGRES_DB, value: app }
+            - { name: POSTGRES_USER, value: app }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: db, key: password } }
+          ports: [ { containerPort: 5432 } ]
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "app", "-d", "app"] }
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres, namespace: chat }
+spec:
+  selector: { app: postgres }
+  ports: [ { port: 5432 } ]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: pgbouncer, namespace: chat }
+spec:
+  selector: { matchLabels: { app: pgbouncer } }
+  template:
+    metadata: { labels: { app: pgbouncer } }
+    spec:
+      containers:
+        - name: pgbouncer
+          image: edoburu/pgbouncer:v1.26.2-p0
+          env:
+            - { name: DB_HOST, value: postgres }
+            - { name: DB_USER, value: app }
+            - { name: DB_NAME, value: app }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: db, key: password } }
+            - { name: AUTH_TYPE, value: scram-sha-256 }
+            - { name: POOL_MODE, value: transaction }
+            - { name: DEFAULT_POOL_SIZE, value: "20" }
+            - { name: MAX_CLIENT_CONN, value: "500" }
+          ports: [ { containerPort: 5432 } ]
+          readinessProbe:
+            tcpSocket: { port: 5432 }
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata: { name: pgbouncer, namespace: chat }
+spec:
+  selector: { app: pgbouncer }
+  ports: [ { port: 5432 } ]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: redis, namespace: chat }
+spec:
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:8.10
+          args: ["--save", "", "--appendonly", "no"]
+          ports: [ { containerPort: 6379 } ]
+          readinessProbe:
+            exec: { command: ["redis-cli", "ping"] }
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: chat }
+spec:
+  selector: { app: redis }
+  ports: [ { port: 6379 } ]
