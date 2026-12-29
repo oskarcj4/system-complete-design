@@ -17,6 +17,7 @@
 - **A20 publicada (2026-12-28):** `proyectos/a20-inferencia-cpu.html`, con sus decisiones en `data/projects/a20.data.js` y su código en `borradores/a20src/`. Sin compilar ni ejecutar.
 - **A21 publicada (2026-12-28):** `proyectos/a21-chat.html`, con sus decisiones en `data/projects/a21.data.js` y su código en `borradores/a21src/`. Sin compilar ni ejecutar.
 - **ML06 publicada (2026-12-28):** `proyectos/ml06-neo4j.html`, con sus decisiones en `data/projects/ml06.data.js` y su código en `borradores/ml06src/`. Sin compilar ni ejecutar.
+- **ML07 publicada (2026-12-28):** `proyectos/ml07-bandits.html`, con sus decisiones en `data/projects/ml07.data.js` y su código en `borradores/ml07src/`. Sin compilar ni ejecutar.
 
 **Pedido anterior (2026-11-26):** "implementa todos los laboratorios que hacen falta por implementar", con commits granulares por guía que escribe el usuario. Claude lidera y revisa; Sonnet escribe, Haiku explora. Orden: IA06–IA08, ML02–ML05, A16–A26, C1, C2; ML06–ML09 esperan sus módulos (M47+).
 
