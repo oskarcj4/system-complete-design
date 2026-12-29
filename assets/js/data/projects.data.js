@@ -128,7 +128,7 @@ SD.data.projects = {
           excuse: '¿Cuánto aguanta tu computadora?',
           learn: 'Ollama en Docker y Spring AI; tiempo al primer token y tokens por segundo; prefill contra decode con prompts largos; el mismo modelo en q4_K_M y q8_0; concurrencia con OLLAMA_NUM_PARALLEL (throughput contra latencia); y el cold start al cargar un modelo. Con modelos de 0.5 a 3 mil millones de parámetros; la tabla de resultados la llenas con tu hardware.',
           stack: ['Ollama', 'Spring AI', 'Gatling'] },
-        { id: 'a21', num: 'A21', title: 'Conversación y streaming', tier: 'core', status: 'proposed', repo: '', mods: ['m16', 'm17', 'm20'], front: true,
+        { id: 'a21', num: 'A21', title: 'Conversación y streaming', tier: 'core', status: 'ready', href: 'proyectos/a21-chat.html', repo: '', repoName: 'a21-chat', mods: ['m16', 'm17', 'm20'], front: true,
           excuse: 'Un chat propio con un modelo chico.',
           learn: 'Conversaciones y mensajes en PostgreSQL, SSE de punta a punta a través de Spring Cloud Gateway y Nginx sin buffering, cancelar la generación cuando el cliente se va, una ventana deslizante con resumen para el contexto, y títulos generados en segundo plano.',
           stack: ['Ollama', 'Spring AI', 'PostgreSQL + PgBouncer', 'Spring Cloud Gateway', 'Nginx'] },
