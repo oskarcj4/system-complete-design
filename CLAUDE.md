@@ -709,6 +709,7 @@ ia-system-desing
 │       │   │       a20.data.js
 │       │   │       a21.data.js
 │       │   │       a22.data.js
+│       │   │       a23.data.js
 │       │   │       a27.data.js
 │       │   │       a28.data.js
 │       │   │       a29.data.js
@@ -1023,6 +1024,7 @@ ia-system-desing
 │       a20-inferencia-cpu.html
 │       a21-chat.html
 │       a22-cuotas.html
+│       a23-whatsapp.html
 │       a27-cine.html
 │       a28-cine.html
 │       a29-servidor-seguro.html
