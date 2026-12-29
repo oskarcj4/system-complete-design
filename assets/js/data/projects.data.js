@@ -177,7 +177,7 @@ SD.data.projects = {
       excuse: 'Una pasarela de pagos para tiendas, en chico.',
       learn: 'Cada pago como máquina de estados, un ledger de doble entrada que siempre suma cero, webhooks firmados con HMAC y reintentos, conciliación diaria, y lecturas desde réplicas sin romper leer lo que escribiste. Es el sistema que junta las bases de datos distribuidas con la idempotencia.',
       uses: ['a04', 'a07', 'a15', 'a18', 'a10', 'a13', 'a14', 'a19'] },
-    { id: 'c2', num: 'C2', title: 'Pedidos a domicilio', status: 'proposed', repo: '', mods: ['m04', 'm07', 'm29'],
+    { id: 'c2', num: 'C2', title: 'Pedidos a domicilio', status: 'ready', href: 'proyectos/c2-pedidos.html', repo: '', repoName: 'c2-pedidos', mods: ['m04', 'm07', 'm29'],
       excuse: 'Una app de comida para un barrio.',
       learn: 'Catálogo con búsqueda y caché, fotos con URLs firmadas, pago idempotente, asignar el repartidor libre más cercano sin asignarlo dos veces, seguimiento en vivo por WebSocket con Pub/Sub entre pods, y avisos por cola.',
       uses: ['a03', 'a11', 'a15', 'a16', 'a17', 'a09', 'a07', 'a14'] }

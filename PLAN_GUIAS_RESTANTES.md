@@ -26,7 +26,7 @@ El orden de la fila es el orden de merge. Las oleadas solo ordenan los merges.
 | 5 | A25 | `feat/guia-a25-docs` | A11 | Publicada el 2026-12-28 |
 | 5 | A26 | `feat/guia-a26-cdn` | A11 | Publicada el 2026-12-28 |
 | 6 | C1 | `feat/guia-c1-pagos` | A15, A28 | Publicada el 2026-12-29 |
-| 6 | C2 | `feat/guia-c2-pedidos` | A15, A28 | Pendiente |
+| 6 | C2 | `feat/guia-c2-pedidos` | A15, A28 | Publicada el 2026-12-29 |
 | 6 | ML09 | `feat/guia-ml09-feed` | ML04 | Pendiente |
 
 ## 2. Encargo común de cada agente
