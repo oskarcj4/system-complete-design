@@ -1,8 +1,8 @@
 # PLAN_ML_GUIAS.md: las guías prácticas de ML System Design (ML00–ML09)
 
-> Plan de las guías de `proyectos/` que acompañan a la Parte VI (`PLAN_ML_SYSTEM_DESIGN.md`). Hoy existen solo como
-> `status: 'proposed'` en `SD.data.projects.mlTracks` (`assets/js/data/projects.data.js`) y se ven como
-> "Próximamente" en la sección `#ml-system-design` de `proyectos.html`. Ninguna guía está escrita.
+> Plan de las guías de `proyectos/` que acompañan a la Parte VI (`PLAN_ML_SYSTEM_DESIGN.md`). Las diez están
+> publicadas (`status: 'ready'` en `SD.data.projects.mlTracks`, `assets/js/data/projects.data.js`) y se ven en la
+> sección `#ml-system-design` de `proyectos.html`. Este archivo queda como registro del plan.
 >
 > **Pedido (2026-10-16):** "Prepara también partes prácticas: diseñar un par de algoritmos para recomendar
 > productos, qué modelos estadísticos considerar, trade-offs." Las guías se escriben después de sus módulos.

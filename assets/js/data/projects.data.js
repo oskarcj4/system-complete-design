@@ -235,7 +235,7 @@ SD.data.projects = {
   mlTracks: [
     {
       id: 'ml', label: 'ML System Design', title: 'Sistemas de recomendación, construidos', line: '--line-p6',
-      intro: 'Una guía por idea de la Parte VI, en Python y con datos públicos: la línea base, dos algoritmos para recomendar productos, la recuperación vectorial, un ranker, amigos con un grafo, exploración, experimentos y un feed completo. Cada una se mide contra lo más popular. Publicadas ML00 a ML08; las demás, próximamente.',
+      intro: 'Una guía por idea de la Parte VI, en Python y con datos públicos: la línea base, dos algoritmos para recomendar productos, la recuperación vectorial, un ranker, amigos con un grafo, exploración, experimentos y un feed completo. Cada una se mide contra lo más popular. Publicadas ML00 a ML09: la serie está completa.',
       items: [
         { id: 'ml00', num: 'ML00', title: 'El laboratorio de recomendación', tier: 'core', status: 'ready', href: 'proyectos/ml00-laboratorio.html', repo: '', repoName: 'ml00-laboratorio', mods: ['m42', 'm43'], front: false,
           excuse: 'Antes del primer algoritmo, el lugar donde vas a medir todos.',
@@ -273,10 +273,10 @@ SD.data.projects = {
           excuse: '¿Lo lanzas? Antes, cuántos usuarios necesitas y qué dicen los logs.',
           learn: 'Potencia y tamaño de muestra, un A/B simulado con efecto novedad y SRM, CUPED, y la evaluación IPS y SNIPS con la propensión registrada del Open Bandit Dataset.',
           stack: ['Python 3.13', 'numpy', 'scipy', 'FastAPI'] },
-        { id: 'ml09', num: 'ML09', title: 'Un feed de punta a punta en 200 ms', tier: 'extra', status: 'proposed', repo: '', mods: ['m50', 'm52'], front: false,
+        { id: 'ml09', num: 'ML09', title: 'Un feed de punta a punta en 200 ms', tier: 'extra', status: 'ready', href: 'proyectos/ml09-feed.html', repo: '', repoName: 'ml09-feed', mods: ['m50', 'm52'], front: false,
           excuse: 'Todo junto, bajo carga y con piezas que se caen.',
-          learn: 'Próximamente. Eventos en Redpanda, features en Redis, candidatos de tres fuentes, filtros, ranker y re-ranking con un timeout por etapa, degradación a lo popular, traces con OpenTelemetry y carga con k6 contra el p99.',
-          stack: ['Redpanda', 'Redis', 'LightGBM', 'FastAPI', 'OpenTelemetry', 'k6'] }
+          learn: 'Eventos en Redpanda, features en Redis, candidatos de tres fuentes, filtros, ranker y re-ranking con un límite de tiempo por etapa, degradación a lo popular, traces con OpenTelemetry y carga con k6 contra el p99.',
+          stack: ['Python 3.13', 'Redpanda', 'Redis', 'LightGBM', 'FastAPI', 'OpenTelemetry', 'k6'] }
       ]
     }
   ],
