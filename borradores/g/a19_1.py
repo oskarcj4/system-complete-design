@@ -18,7 +18,7 @@ b = [
     box(470, 20, 150, 56, 'Actions', 'probar, escanear', 'service', 'ci'),
     box(470, 130, 150, 56, 'GHCR', 'imagen @sha256', 'external', 'ghcr'),
     f'<rect class="dg-frame" x="20" y="220" width="730" height="120" rx="10"/>',
-    text(34, 240, 'Tu clúster k3s (solo en 127.0.0.1)', 'dg-group'),
+    text(738, 240, 'Tu clúster k3s (solo en 127.0.0.1)', 'dg-group', 'end'),
     box(60, 256, 150, 60, 'Argo CD', 'lee y aplica', 'service', 'argo'),
     box(310, 256, 150, 60, 'encargos', '2 pods', 'service', 'app'),
     box(560, 256, 150, 60, 'PostgreSQL', '1 pod', 'db', 'pg'),
