@@ -110,7 +110,7 @@ SD.data.projects = {
           excuse: 'Repartidores cerca de ti.',
           learn: 'PostGIS con geography e índice GiST, los k más cercanos con el operador <->, ST_DWithin para radios y geocercas con ST_Contains. Las posiciones que cambian cada pocos segundos van a Redis GEO; las que hay que guardar llegan a PostgreSQL en lotes.',
           stack: ['PostGIS', 'PgBouncer', 'Redis GEO'] },
-        { id: 'a18', num: 'A18', title: 'Kafka con reintentos y DLQ', tier: 'core', status: 'proposed', repo: '', mods: ['m07'], front: false,
+        { id: 'a18', num: 'A18', title: 'Kafka con reintentos y DLQ', tier: 'core', status: 'ready', href: 'proyectos/a18-kafka.html', repo: '', repoName: 'a18-kafka', mods: ['m07'], front: false,
           excuse: 'Los cobros mensuales de un servicio de suscripción, sobre un log.',
           learn: 'Particiones y orden por clave, consumer groups y rebalanceo, lag, retención y reprocesar desde un offset, el productor idempotente, reintentos con backoff en topics de reintento, una DLQ para los mensajes que no se pueden procesar y cómo reinyectarlos, y un consumidor idempotente con una tabla de procesados.',
           stack: ['Kafka (KRaft)', 'Spring for Apache Kafka', 'PostgreSQL + PgBouncer'] },
