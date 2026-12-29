@@ -27,9 +27,9 @@ def arch(i):
          edge(i, 'M170 48 H226', False, 'HTTP, WS', 199, 40),
          edge(i, 'M360 40 L426 32'), edge(i, 'M360 56 L426 86'),
          edge(i, 'M470 112 L350 166'), edge(i, 'M510 112 V166'),
-         edge(i, 'M620 188 L384 188'), edge(i, 'M620 212 H584'),
-         edge(i, 'M95 78 V130 H685 V80', True, 'foto con URL firmada', 390, 124)]
-    return svg(i, 770, 250, 'Arquitectura del sistema de pedidos',
+         edge(i, 'M685 230 V250 H305 V234'), edge(i, 'M620 212 H584'),
+         edge(i, 'M95 78 V130 H685 V80', True, 'foto con URL firmada', 210, 124)]
+    return svg(i, 770, 262, 'Arquitectura del sistema de pedidos',
                'El navegador entra por Nginx, que reparte entre dos réplicas de la api. Las réplicas y el worker usan '
                'PostgreSQL y Redis. Las fotos se suben y bajan directo del proceso files con una URL firmada.',
                '\n'.join(b))

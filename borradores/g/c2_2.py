@@ -47,7 +47,7 @@ seqfig('Subir una foto con una URL firmada',
        [('r', 'Rita'), ('a', 'api'), ('f', 'files')],
        [('r', 'a', 'POST .../photo-url', 'req'), ('a', 'a', 'HMAC(PUT, clave, exp)', 'req'),
         ('a', 'r', 'uploadUrl', 'res'), ('r', 'f', 'PUT con exp y sig', 'req'),
-        ('f', 'f', 'recalcula y compara', 'req'), ('f', 'r', '201', 'res')],
+        ('note', 'f', 'recalcula y compara'), ('f', 'r', '201', 'res')],
        'La api y el almacén comparten una clave y no se hablan entre sí.')
 add(F(J + 'files/SignedUrls.java', J + 'files/FilesController.java'))
 why_('Firmar método, nombre y vencimiento, y que el almacén solo crea en la firma.',
